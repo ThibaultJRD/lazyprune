@@ -8,6 +8,8 @@ repository = "https://github.com/ThibaultJRD/lazyprune"
 readme = "README.md"
 keywords = ["cli", "tui", "cleanup", "cache", "disk-space"]
 categories = ["command-line-utilities", "filesystem"]
+# Not needed to build the crate: changing them must not open a release PR
+exclude = [".github/", ".gitignore", "assets/", "release-plz.toml"]
 
 [dependencies]
 ratatui = "0.30"
