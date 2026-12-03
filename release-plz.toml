@@ -3,6 +3,8 @@
 release_always = false
 # A `feat:` commit bumps the minor version, even in 0.x (0.8.0 -> 0.9.0)
 features_always_increment_minor = true
+# Label the release PR so it stands out in the PR list
+pr_labels = ["release"]
 
 # Release PR description: what merging it does, then the changelog
 pr_body = """
