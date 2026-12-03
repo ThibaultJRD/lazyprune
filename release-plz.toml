@@ -1,0 +1,5 @@
+[workspace]
+# Publish only when the release PR is merged, not on every push to main
+release_always = false
+# A `feat:` commit bumps the minor version, even in 0.x (0.8.0 -> 0.9.0)
+features_always_increment_minor = true
