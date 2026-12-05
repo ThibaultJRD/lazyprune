@@ -493,7 +493,8 @@ pub fn render_errors(frame: &mut Frame, app: &App) {
 
 fn help_line<'a>(key: &'a str, desc: &'a str) -> Line<'a> {
     Line::from(vec![
-        Span::styled(format!("  {:14}", key), Style::default().fg(Color::Cyan)),
+        // Wide enough for "Space in Filters" plus a gap
+        Span::styled(format!("  {:18}", key), Style::default().fg(Color::Cyan)),
         Span::styled(desc, Style::default().fg(Color::White)),
     ])
 }
@@ -734,6 +735,17 @@ mod tests {
     fn test_kill_confirm_fits_narrow_terminal() {
         let mut app = kill_confirm_app(&[(3000, 1)]);
         assert!(render_screen(&mut app, 50, 30).contains("Kill 1 process?"));
+    }
+
+    #[test]
+    fn test_ports_help_keeps_keys_apart_from_actions() {
+        let mut app = test_app();
+        app.active_tool = crate::app::Tool::Ports;
+        app.ports = Some(crate::ports::PortsState::new());
+        app.mode = AppMode::Help;
+        let screen = render_screen(&mut app, 100, 30);
+        assert!(screen.contains("Space in Filters  Toggle dev ports"));
+        assert!(screen.contains("j/k in Filters  "));
     }
 
     #[test]

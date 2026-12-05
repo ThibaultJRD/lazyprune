@@ -20,8 +20,7 @@ pub struct AppLayout {
 
 /// Lay out the screen: whatever doesn't fit is hidden, and the focused panel
 /// always shows (in the list's place if needed).
-/// Without a side panel (`has_side_panel` false), Status takes the whole column.
-pub fn build(area: Rect, focus: FocusPanel, status_height: u16, has_side_panel: bool) -> AppLayout {
+pub fn build(area: Rect, focus: FocusPanel, status_height: u16) -> AppLayout {
     let [tab_bar, main, footer] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Fill(1),
@@ -39,9 +38,7 @@ pub fn build(area: Rect, focus: FocusPanel, status_height: u16, has_side_panel: 
 
     if area.width < SIDE_COLUMN_MIN {
         match focus {
-            FocusPanel::Side if has_side_panel => {
-                side_column(&mut layout, main, status_height, has_side_panel)
-            }
+            FocusPanel::Side => side_column(&mut layout, main, status_height),
             FocusPanel::Details => layout.details = Some(main),
             _ => layout.list = Some(main),
         }
@@ -50,7 +47,7 @@ pub fn build(area: Rect, focus: FocusPanel, status_height: u16, has_side_panel: 
 
     let [column, rest] =
         Layout::horizontal([Constraint::Length(SIDE_WIDTH), Constraint::Fill(1)]).areas(main);
-    side_column(&mut layout, column, status_height, has_side_panel);
+    side_column(&mut layout, column, status_height);
     if area.width < THREE_COLUMNS_MIN {
         if focus == FocusPanel::Details {
             layout.details = Some(rest);
@@ -67,13 +64,9 @@ pub fn build(area: Rect, focus: FocusPanel, status_height: u16, has_side_panel: 
 }
 
 /// Status on top (its own height), the side panel below it
-fn side_column(layout: &mut AppLayout, area: Rect, status_height: u16, has_side_panel: bool) {
-    if has_side_panel {
-        let [status, side] =
-            Layout::vertical([Constraint::Length(status_height), Constraint::Fill(1)]).areas(area);
-        layout.status = Some(status);
-        layout.side = Some(side);
-    } else {
-        layout.status = Some(area);
-    }
+fn side_column(layout: &mut AppLayout, area: Rect, status_height: u16) {
+    let [status, side] =
+        Layout::vertical([Constraint::Length(status_height), Constraint::Fill(1)]).areas(area);
+    layout.status = Some(status);
+    layout.side = Some(side);
 }

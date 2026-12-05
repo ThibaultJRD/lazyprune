@@ -31,7 +31,7 @@ use ratatui::{
 };
 
 pub fn render(frame: &mut Frame, app: &mut App) {
-    let layout = layout::build(frame.area(), app.focus, status::height(app), true);
+    let layout = layout::build(frame.area(), app.focus, status::height(app));
 
     render_tab_bar(frame, app, layout.tab_bar);
     if let Some(area) = layout.status {
@@ -141,21 +141,42 @@ fn tab_bar_status(app: &App) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
+/// A short message centered in an empty panel (dark gray)
+pub(crate) fn render_empty_message(
+    frame: &mut Frame,
+    area: ratatui::layout::Rect,
+    lines: Vec<String>,
+) {
+    let top = area.height.saturating_sub(lines.len() as u16) / 2;
+    let [_, area] = Layout::vertical([Constraint::Length(top), Constraint::Fill(1)]).areas(area);
+    let lines: Vec<Line> = lines
+        .into_iter()
+        .map(|l| Line::styled(l, Style::default().fg(Color::DarkGray)))
+        .collect();
+    frame.render_widget(
+        Paragraph::new(lines)
+            .alignment(ratatui::layout::Alignment::Center)
+            .wrap(ratatui::widgets::Wrap { trim: true }),
+        area,
+    );
+}
+
 /// Keys of the focused panel, shown in the footer: (key, action)
 fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     match (app.active_tool, app.focus) {
         (Tool::Prune, FocusPanel::Side) => vec![("j/k", "type"), ("l", "items"), ("?", "help")],
+        // Most used first: what doesn't fit is dropped, "? help" always stays
         (Tool::Prune, FocusPanel::List) => vec![
             ("space", "select"),
             ("d", "delete"),
-            ("/", "filter"),
-            ("s", "sort"),
-            ("p", "projects"),
-            ("a", "small"),
-            ("r", "rescan"),
-            ("o", "open"),
             ("h", "types"),
             ("l", "details"),
+            ("/", "filter"),
+            ("s", "sort"),
+            ("a", "small"),
+            ("p", "projects"),
+            ("r", "rescan"),
+            ("o", "open"),
             ("?", "help"),
         ],
         (Tool::Prune, FocusPanel::Details) => vec![
@@ -174,13 +195,13 @@ fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
         (Tool::Ports, FocusPanel::List) => vec![
             ("space", "select"),
             ("d", "kill"),
+            ("h", "filters"),
+            ("l", "details"),
             ("/", "filter"),
             ("s", "sort"),
             ("a", "dev ports"),
             ("r", "refresh"),
             ("o", "open"),
-            ("h", "filters"),
-            ("l", "details"),
             ("?", "help"),
         ],
         (Tool::Ports, FocusPanel::Details) => vec![("o", "open"), ("h", "back"), ("?", "help")],
@@ -204,8 +225,19 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
             ),
         ])
     } else {
+        // Whole hints only, in order, as long as they fit; the last one ("? help")
+        // is always kept
+        let hint_width = |(key, action): &(&str, &str)| key.chars().count() + action.len() + 3;
+        let mut hints = footer_hints(app);
+        let last = hints.pop();
+        let room = (area.width as usize).saturating_sub(1 + last.as_ref().map_or(0, hint_width));
+        let mut used = 0;
         let mut spans = vec![Span::raw(" ")];
-        for (key, action) in footer_hints(app) {
+        let fitting = hints.into_iter().take_while(|hint| {
+            used += hint_width(hint);
+            used <= room
+        });
+        for (key, action) in fitting.chain(last) {
             spans.push(Span::styled(key, Style::default().fg(Color::Cyan)));
             spans.push(Span::styled(
                 format!(" {action}  "),
@@ -409,6 +441,18 @@ mod tests {
         ] {
             assert!(screen.contains(text), "{text}");
         }
+    }
+
+    #[test]
+    fn test_footer_keeps_navigation_and_help_when_narrow() {
+        let mut app = prune_app_with_items();
+        let screen = render_prune(&mut app, 80);
+        // The last row: one char per cell here
+        let chars: Vec<char> = screen.chars().collect();
+        let footer: String = chars[chars.len() - 80..].iter().collect();
+        assert!(footer.contains("? help"), "{footer}");
+        assert!(footer.contains("h types"), "{footer}");
+        assert!(footer.contains("l details"), "{footer}");
     }
 
     #[test]

@@ -11,7 +11,7 @@ use ratatui::{
 };
 
 /// Keep the start of `s` within `max` chars, marking the cut with a trailing `…`
-fn truncate_end(s: &str, max: usize) -> String {
+pub(super) fn truncate_end(s: &str, max: usize) -> String {
     if s.chars().count() <= max {
         return s.to_string();
     }

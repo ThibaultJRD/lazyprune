@@ -921,13 +921,16 @@ mod tests {
     #[test]
     fn test_prune_types_panel_keys_filter_live() {
         let mut app = test_app(Tool::Prune);
+        // Two types: node_modules (seen first), then dist; same size
+        app.prune.items[1].target_name = "dist".into();
+        app.prune.apply_filter();
         app.focus = FocusPanel::Side;
         press(&mut app, KeyCode::Char('j'));
         assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
         press(&mut app, KeyCode::Char('k'));
         assert_eq!(app.prune.type_filter, None);
         press(&mut app, KeyCode::Char('G'));
-        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
+        assert_eq!(app.prune.type_filter.as_deref(), Some("dist"));
         press(&mut app, KeyCode::Char('g'));
         assert_eq!(app.prune.type_filter, None);
     }

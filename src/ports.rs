@@ -1014,6 +1014,15 @@ mod tests {
     }
 
     #[test]
+    fn test_ports_hidden_selected_count() {
+        let mut state = tcp_and_udp_state();
+        state.selected[1] = true;
+        assert_eq!(state.hidden_selected_count(), 0);
+        state.move_filters_cursor(1); // TCP only: the selected UDP port is hidden
+        assert_eq!(state.hidden_selected_count(), 1);
+    }
+
+    #[test]
     fn test_filters_cursor_applies_protocols() {
         let mut state = tcp_and_udp_state();
         state.move_filters_cursor(1);
