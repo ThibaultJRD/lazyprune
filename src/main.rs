@@ -732,6 +732,7 @@ mod tests {
                 user: "me".into(),
                 state: "LISTEN".into(),
                 connections: 0,
+                details: Default::default(),
             })
             .collect();
         ports.selected = vec![false; 2];

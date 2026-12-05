@@ -83,6 +83,9 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                     Color::Gray
                 };
 
+                // Most useful first: on a narrow list, pid and state (both in
+                // Details) get cut before the project
+                let project = info.details.project.as_deref().unwrap_or("—");
                 let line = Line::from(vec![
                     Span::styled(marker, marker_style),
                     Span::styled(
@@ -98,13 +101,18 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
                     ),
                     Span::raw("  "),
                     Span::styled(
-                        format!("{:>6}", info.pid),
-                        Style::default().fg(Color::DarkGray),
+                        format!("{:<16}", super::types::truncate_end(&info.process_name, 16)),
+                        Style::default().fg(process_color),
                     ),
                     Span::raw("  "),
                     Span::styled(
-                        format!("{:<20}", truncate(&info.process_name, 20)),
-                        Style::default().fg(process_color),
+                        format!("{:<20}", super::types::truncate_end(project, 20)),
+                        Style::default().fg(Color::Magenta),
+                    ),
+                    Span::raw("  "),
+                    Span::styled(
+                        format!("{:>6}", info.pid),
+                        Style::default().fg(Color::DarkGray),
                     ),
                     Span::raw("  "),
                     Span::styled(info.state.clone(), state_style),
@@ -145,13 +153,6 @@ pub fn render(frame: &mut Frame, area: Rect, app: &mut App) {
     frame.render_stateful_widget(list, area, &mut app.ports.as_mut().unwrap().list_state);
 }
 
-fn truncate(s: &str, max_chars: usize) -> &str {
-    match s.char_indices().nth(max_chars) {
-        None => s,
-        Some((idx, _)) => &s[..idx],
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -169,6 +170,53 @@ mod tests {
         ports.apply_filter();
         app.ports = Some(ports);
         app
+    }
+
+    fn port(port: u16, project: Option<&str>) -> PortInfo {
+        PortInfo {
+            port,
+            protocol: crate::ports::Protocol::Tcp,
+            pid: 1,
+            process_name: "node".into(),
+            command: "node server.js".into(),
+            user: "me".into(),
+            state: "LISTEN".into(),
+            connections: 0,
+            details: crate::ports::ProcessDetails {
+                project: project.map(String::from),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn test_ports_list_shows_project() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut app = ports_app(
+            vec![port(3000, Some("middlewr/frontend")), port(8080, None)],
+            false,
+        );
+        let mut terminal = Terminal::new(TestBackend::new(90, 6)).unwrap();
+        terminal.draw(|f| render(f, f.area(), &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let rows: Vec<String> = (0..6)
+            .map(|y| (0..90).map(|x| buf[(x, y)].symbol()).collect())
+            .collect();
+        let row = |p: &str| rows.iter().find(|r| r.contains(p)).unwrap().clone();
+        assert!(row("3000").contains("middlewr/frontend"));
+        assert!(row("8080").contains("—"));
+    }
+
+    #[test]
+    fn test_project_stays_visible_when_the_list_is_narrow() {
+        use ratatui::{Terminal, backend::TestBackend};
+        // 50 columns: about the list's width in a 120-column terminal
+        let mut app = ports_app(vec![port(3000, Some("middlewr/frontend"))], false);
+        let mut terminal = Terminal::new(TestBackend::new(50, 4)).unwrap();
+        terminal.draw(|f| render(f, f.area(), &mut app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let row: String = (0..50).map(|x| buf[(x, 1)].symbol()).collect();
+        assert!(row.contains("middlewr/front"), "{row}");
     }
 
     #[test]

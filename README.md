@@ -167,6 +167,7 @@ All of them are re-downloaded or rebuilt on demand (install, build, or the tool'
 
 **Ports mode:**
 - Lists listening ports (TCP `LISTEN`, bound UDP) via `lsof`, one row per port/protocol/process
+- Shows each process's project: the git repo of its working directory (`repo`, or `repo/dir` from a subfolder), else the folder's name; details add the directory, uptime and memory (`ps`). `/` filters by project too
 - Dev filter hides system ports, showing only your dev servers
 - Kill sends SIGTERM once per process, then SIGKILL after 3s if it survives; a PID that no longer runs the scanned process is never signalled
 - Kill requires explicit confirmation

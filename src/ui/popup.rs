@@ -720,6 +720,7 @@ mod tests {
                 user: "me".into(),
                 state: "LISTEN".into(),
                 connections: 0,
+                details: Default::default(),
             })
             .collect();
         ports.selected = vec![true; ports_and_pids.len()];

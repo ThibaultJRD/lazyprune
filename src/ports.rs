@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use nix::sys::signal::{self, Signal};
 use nix::unistd::Pid;
@@ -189,9 +191,11 @@ impl PortsState {
             let port_str = info.port.to_string();
             let pid_str = info.pid.to_string();
             let name_lower = info.process_name.to_lowercase();
+            let project_lower = info.details.project.as_deref().unwrap_or("").to_lowercase();
             if !port_str.contains(&lower)
                 && !name_lower.contains(&lower)
                 && !pid_str.contains(&lower)
+                && !project_lower.contains(&lower)
             {
                 return false;
             }
@@ -552,6 +556,19 @@ pub struct PortInfo {
     pub user: String,
     pub state: String,
     pub connections: usize,
+    pub details: ProcessDetails,
+}
+
+/// What the process is up to, when the system tells (None otherwise)
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ProcessDetails {
+    /// Working directory: the project dir of a dev server
+    pub cwd: Option<PathBuf>,
+    /// Short name of that project (see `project_label`)
+    pub project: Option<String>,
+    pub uptime: Option<Duration>,
+    /// Resident memory, in bytes
+    pub memory: Option<u64>,
 }
 
 pub enum PortScanMessage {
@@ -697,6 +714,7 @@ pub fn dedup_port_entries(entries: Vec<PortEntry>) -> Vec<PortInfo> {
                 user: entry.user,
                 state: entry.state,
                 connections: 0,
+                details: ProcessDetails::default(),
             });
     }
 
@@ -710,44 +728,118 @@ pub fn dedup_port_entries(entries: Vec<PortEntry>) -> Vec<PortInfo> {
     map.into_values().collect()
 }
 
-/// Batch-fetches full command strings for the given PIDs via `ps`.
-///
-/// Runs `ps -p <pid,...> -o pid=,command=` and parses each output line.
-pub fn fetch_commands(pids: &[u32]) -> HashMap<u32, String> {
+/// `ps` elapsed time (`mm:ss`, `hh:mm:ss` or `dd-hh:mm:ss`) as a duration
+pub fn parse_etime(s: &str) -> Option<Duration> {
+    let s = s.trim();
+    let (days, clock) = match s.split_once('-') {
+        Some((d, rest)) => (d.parse::<u64>().ok()?, rest),
+        None => (0, s),
+    };
+    let parts: Vec<u64> = clock
+        .split(':')
+        .map(|p| p.parse::<u64>().ok())
+        .collect::<Option<_>>()?;
+    let (h, m, sec) = match parts[..] {
+        [m, sec] => (0, m, sec),
+        [h, m, sec] => (h, m, sec),
+        _ => return None,
+    };
+    Some(Duration::from_secs(((days * 24 + h) * 60 + m) * 60 + sec))
+}
+
+/// A `ps -o pid=,etime=,rss=,command=` line: pid, uptime, memory in bytes
+/// (rss is in KB), and the command, which may hold spaces
+fn parse_ps_line(line: &str) -> Option<(u32, Option<Duration>, Option<u64>, String)> {
+    let next = |s: &str| -> Option<(String, String)> {
+        let s = s.trim_start();
+        let end = s.find(char::is_whitespace)?;
+        Some((s[..end].to_string(), s[end..].to_string()))
+    };
+    let (pid, rest) = next(line)?;
+    let (etime, rest) = next(&rest)?;
+    let (rss, rest) = next(&rest)?;
+    let pid = pid.parse().ok()?;
+    let memory = rss.parse::<u64>().ok().map(|kb| kb * 1024);
+    Some((pid, parse_etime(&etime), memory, rest.trim().to_string()))
+}
+
+/// Uptime, memory and full command line of each process, in one `ps` call
+pub fn fetch_process_info(pids: &[u32]) -> HashMap<u32, (Option<Duration>, Option<u64>, String)> {
     if pids.is_empty() {
         return HashMap::new();
     }
-
-    let pid_list: Vec<String> = pids.iter().map(|p| p.to_string()).collect();
-    let pid_arg = pid_list.join(",");
-
-    let output = match std::process::Command::new("ps")
-        .args(["-p", &pid_arg, "-o", "pid=,command="])
+    let pid_arg = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let Ok(output) = std::process::Command::new("ps")
+        .args(["-p", &pid_arg, "-o", "pid=,etime=,rss=,command="])
         .output()
-    {
-        Ok(o) => o,
-        Err(_) => return HashMap::new(),
+    else {
+        return HashMap::new();
     };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(parse_ps_line)
+        .map(|(pid, uptime, memory, command)| (pid, (uptime, memory, command)))
+        .collect()
+}
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let mut result = HashMap::new();
-
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // First token is PID, rest is the command
-        if let Some(space_idx) = trimmed.find(char::is_whitespace) {
-            let pid_str = &trimmed[..space_idx];
-            let command = trimmed[space_idx..].trim().to_string();
-            if let Ok(pid) = pid_str.parse::<u32>() {
-                result.insert(pid, command);
-            }
+/// `lsof -Fpn` output: a `p<pid>` line, then the `n<path>` of its cwd
+fn parse_cwd_output(out: &str) -> HashMap<u32, PathBuf> {
+    let mut cwds = HashMap::new();
+    let mut pid = None;
+    for line in out.lines() {
+        if let Some(p) = line.strip_prefix('p') {
+            pid = p.parse::<u32>().ok();
+        } else if let (Some(path), Some(pid)) = (line.strip_prefix('n'), pid) {
+            cwds.insert(pid, PathBuf::from(path));
         }
     }
+    cwds
+}
 
-    result
+/// Working directory of each process, in one `lsof` call (missing when unreadable)
+pub fn fetch_cwds(pids: &[u32]) -> HashMap<u32, PathBuf> {
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    let pid_arg = pids
+        .iter()
+        .map(u32::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let Ok(output) = std::process::Command::new("lsof")
+        // -b: never block on a stale network mount (the path is still printed)
+        .args(["-b", "-a", "-d", "cwd", "-p", &pid_arg, "-Fpn"])
+        .output()
+    else {
+        return HashMap::new();
+    };
+    parse_cwd_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+/// Short name of the project a process runs in: its git repo (`repo`, or
+/// `repo/last` from a subdir), else its dir name. None for `/` and home, and a
+/// repo at `/` or home (a versioned home) never names the projects under it.
+pub fn project_label(cwd: &Path, home: Option<&Path>) -> Option<String> {
+    // lsof gives the resolved cwd, while $HOME may go through a symlink
+    let home = home.map(|h| h.canonicalize().unwrap_or_else(|_| h.to_path_buf()));
+    let is_top = |p: &Path| p.parent().is_none() || Some(p) == home.as_deref();
+    if is_top(cwd) {
+        return None;
+    }
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let root = cwd
+        .ancestors()
+        .take_while(|p| !is_top(p))
+        .find(|p| p.join(".git").exists());
+    match root {
+        Some(root) if root == cwd => name(root),
+        Some(root) => Some(format!("{}/{}", name(root)?, name(cwd)?)),
+        None => name(cwd),
+    }
 }
 
 /// Scans open ports by running `lsof -i -n -P +c 0`, parses, deduplicates,
@@ -776,13 +868,21 @@ pub fn scan_ports(tx: mpsc::Sender<PortScanMessage>, dev_filter: Option<HashSet<
         port_infos.retain(|p| filter.contains(&p.port));
     }
 
-    // Fetch full command strings for all unique PIDs
+    // Command, uptime, memory and directory of every process, in one call each
     let pids: Vec<u32> = port_infos.iter().map(|p| p.pid).collect();
-    let commands = fetch_commands(&pids);
+    let processes = fetch_process_info(&pids);
+    let cwds = fetch_cwds(&pids);
+    let home = dirs::home_dir();
 
     for mut info in port_infos {
-        if let Some(cmd) = commands.get(&info.pid) {
-            info.command = cmd.clone();
+        if let Some((uptime, memory, command)) = processes.get(&info.pid) {
+            info.command = command.clone();
+            info.details.uptime = *uptime;
+            info.details.memory = *memory;
+        }
+        if let Some(cwd) = cwds.get(&info.pid) {
+            info.details.project = project_label(cwd, home.as_deref());
+            info.details.cwd = Some(cwd.clone());
         }
         let _ = tx.send(PortScanMessage::Found(info));
     }
@@ -934,6 +1034,7 @@ mod tests {
                 user: "me".into(),
                 state: "LISTEN".into(),
                 connections: 1,
+                details: ProcessDetails::default(),
             },
             PortInfo {
                 port: 22,
@@ -944,6 +1045,7 @@ mod tests {
                 user: "root".into(),
                 state: "LISTEN".into(),
                 connections: 1,
+                details: ProcessDetails::default(),
             },
         ];
         let filtered: Vec<_> = entries
@@ -966,6 +1068,7 @@ mod tests {
             user: "test".into(),
             state: "LISTEN".into(),
             connections: 1,
+            details: ProcessDetails::default(),
         }
     }
 
@@ -979,6 +1082,7 @@ mod tests {
             user: "test".into(),
             state: String::new(),
             connections: 1,
+            details: ProcessDetails::default(),
         }
     }
 
@@ -1011,6 +1115,99 @@ mod tests {
         state.selected = vec![false; 2];
         state.apply_filter();
         state
+    }
+
+    #[test]
+    fn test_parse_etime() {
+        let secs = |s: &str| parse_etime(s).map(|d| d.as_secs());
+        assert_eq!(secs("05:12"), Some(312));
+        assert_eq!(secs("01:05:12"), Some(3912));
+        assert_eq!(secs("3-01:05:12"), Some(3 * 86400 + 3912));
+        assert_eq!(secs("  05:12 "), Some(312));
+        assert_eq!(secs("x"), None);
+        assert_eq!(secs(""), None);
+        assert_eq!(secs("1:2:3:4"), None);
+    }
+
+    #[test]
+    fn test_parse_ps_line() {
+        assert_eq!(
+            parse_ps_line("  4242   01:05:12  2048 node /usr/bin/vite --port 3000"),
+            Some((
+                4242,
+                Some(std::time::Duration::from_secs(3912)),
+                Some(2048 * 1024),
+                "node /usr/bin/vite --port 3000".to_string()
+            ))
+        );
+        assert_eq!(parse_ps_line(""), None);
+        assert_eq!(parse_ps_line("abc 01:00 12 x"), None);
+    }
+
+    #[test]
+    fn test_parse_cwd_output() {
+        let cwds = parse_cwd_output("p12\nfcwd\nn/a/b\np34\nfcwd\nn/\n");
+        assert_eq!(cwds.get(&12), Some(&std::path::PathBuf::from("/a/b")));
+        assert_eq!(cwds.get(&34), Some(&std::path::PathBuf::from("/")));
+        assert_eq!(cwds.len(), 2);
+    }
+
+    #[test]
+    fn test_project_label() {
+        let tmp = tempfile::tempdir().unwrap();
+        // Resolved, like the cwds lsof gives (/var is /private/var on macOS)
+        let root = &tmp.path().canonicalize().unwrap();
+        for dir in [
+            "repo/.git",
+            "repo/apps/web",
+            "plain/x",
+            "home/.git",
+            "home/proj",
+        ] {
+            std::fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        let home = root.join("home");
+        let label = |p: &std::path::Path| project_label(p, Some(&home));
+        assert_eq!(label(&root.join("repo")).as_deref(), Some("repo"));
+        assert_eq!(
+            label(&root.join("repo/apps/web")).as_deref(),
+            Some("repo/web")
+        );
+        assert_eq!(label(&root.join("plain/x")).as_deref(), Some("x"));
+        assert_eq!(label(std::path::Path::new("/")), None);
+        assert_eq!(label(&home), None);
+        // A versioned home never labels the projects under it
+        assert_eq!(label(&home.join("proj")).as_deref(), Some("proj"));
+    }
+
+    #[test]
+    fn test_project_label_resolves_a_symlinked_home() {
+        // lsof gives the resolved cwd; $HOME may be a symlink (/home -> /var/home)
+        let tmp = tempfile::tempdir().unwrap();
+        let real_home = tmp.path().join("var/home/me");
+        std::fs::create_dir_all(real_home.join(".git")).unwrap();
+        std::fs::create_dir_all(real_home.join("proj")).unwrap();
+        let link = tmp.path().join("home");
+        std::os::unix::fs::symlink(tmp.path().join("var/home"), &link).unwrap();
+        let home = link.join("me");
+        let real_home = real_home.canonicalize().unwrap();
+        assert_eq!(project_label(&real_home, Some(&home)), None);
+        assert_eq!(
+            project_label(&real_home.join("proj"), Some(&home)).as_deref(),
+            Some("proj")
+        );
+    }
+
+    #[test]
+    fn test_filter_matches_project() {
+        let mut state = PortsState::new();
+        let mut with_project = make_port_info(3000, "node");
+        with_project.details.project = Some("middlewr/frontend".into());
+        state.items = vec![with_project, make_port_info(8080, "java")];
+        state.selected = vec![false; 2];
+        state.filter_text = "middlewr".into();
+        state.apply_filter();
+        assert_eq!(state.filtered_indices, vec![0]);
     }
 
     #[test]
