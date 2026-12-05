@@ -1,4 +1,5 @@
 pub mod details;
+pub mod filters;
 pub mod layout;
 pub mod list;
 pub mod popup;
@@ -30,16 +31,17 @@ use ratatui::{
 };
 
 pub fn render(frame: &mut Frame, app: &mut App) {
-    // Ports gets its Filters panel in a later step: Status alone for now
-    let has_side_panel = app.active_tool == Tool::Prune;
-    let layout = layout::build(frame.area(), app.focus, status::height(app), has_side_panel);
+    let layout = layout::build(frame.area(), app.focus, status::height(app), true);
 
     render_tab_bar(frame, app, layout.tab_bar);
     if let Some(area) = layout.status {
         status::render(frame, app, area);
     }
     if let Some(area) = layout.side {
-        types::render(frame, app, area);
+        match app.active_tool {
+            Tool::Prune => types::render(frame, app, area),
+            Tool::Ports => filters::render(frame, app, area),
+        }
     }
 
     match app.active_tool {
@@ -73,8 +75,6 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             Tool::Prune => popup::render_processing(frame, app),
             Tool::Ports => popup::render_killing(frame, app),
         },
-        // Only Ports still uses a popup to pick a filter
-        AppMode::SubFilter => popup::render_protocol_filter(frame, app),
         AppMode::Help => popup::render_help(frame, app),
         AppMode::Errors => popup::render_errors(frame, app),
         _ => {}
@@ -165,16 +165,21 @@ fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
             ("h", "back"),
             ("?", "help"),
         ],
-        (Tool::Ports, FocusPanel::Side) => vec![("l", "ports"), ("?", "help")],
+        (Tool::Ports, FocusPanel::Side) => vec![
+            ("j/k", "filter"),
+            ("space", "dev ports"),
+            ("l", "ports"),
+            ("?", "help"),
+        ],
         (Tool::Ports, FocusPanel::List) => vec![
             ("space", "select"),
             ("d", "kill"),
             ("/", "filter"),
             ("s", "sort"),
-            ("t", "protocol"),
             ("a", "dev ports"),
             ("r", "refresh"),
             ("o", "open"),
+            ("h", "filters"),
             ("l", "details"),
             ("?", "help"),
         ],
@@ -384,6 +389,26 @@ mod tests {
         app.ports.as_mut().unwrap().scan_complete = false;
         let screen = render_prune(&mut app, 120);
         assert!(screen.contains("Scanning"));
+    }
+
+    #[test]
+    fn test_ports_filters_panel_renders() {
+        let mut app = prune_app();
+        let mut ports = PortsState::new();
+        ports.scan_complete = true;
+        ports.dev_filter_active = true;
+        app.ports = Some(ports);
+        app.active_tool = Tool::Ports;
+        let screen = render_prune(&mut app, 120);
+        for text in [
+            "Filters",
+            "All protocols",
+            "TCP",
+            "UDP",
+            "[x] Dev ports only",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
     }
 
     #[test]

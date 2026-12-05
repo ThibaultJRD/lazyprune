@@ -117,20 +117,11 @@ pub fn ports_lines(app: &App) -> Vec<Line<'static>> {
             Style::default().fg(Color::Yellow),
         ))
     };
-    let (dev, dev_color) = if ports.dev_filter_active {
-        ("ON", Color::Green)
-    } else {
-        ("OFF", Color::DarkGray)
-    };
     let mut lines = vec![
         progress,
         Line::from(vec![
             label("Sort"),
             Span::styled(ports.sort_mode.label(), Style::default().fg(Color::Cyan)),
-        ]),
-        Line::from(vec![
-            label("Dev filter"),
-            Span::styled(dev, Style::default().fg(dev_color)),
         ]),
         selected_line(ports.selected_count(), None, ports.hidden_selected_count()),
     ];

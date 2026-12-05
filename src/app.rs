@@ -96,7 +96,6 @@ impl SortMode {
 pub enum AppMode {
     Normal,
     Filter,
-    SubFilter,
     Confirm,
     Processing,
     Help,

@@ -85,10 +85,11 @@ The left column shows the scan status and every target type with its count and s
 
 ### Ports mode
 
+The **Filters** panel (`h` from the list) picks the protocol as you move (`j/k`: All, TCP, UDP); `Space` on its last line toggles the dev port filter.
+
 | Key | Action |
 |-----|--------|
 | `d` | Kill selected ports |
-| `t` | Filter by protocol (TCP/UDP) |
 | `a` | Toggle dev port filter |
 | `r` | Refresh port list |
 | `o` | Open in browser |

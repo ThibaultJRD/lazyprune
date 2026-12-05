@@ -3,7 +3,7 @@ use crate::format_size;
 use ratatui::{
     Frame,
     layout::{Constraint, Flex, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
 };
@@ -222,7 +222,9 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("d", "Kill selected"),
             help_line("/", "Filter by port/process"),
             help_line("s", "Cycle sort"),
-            help_line("t", "Filter by protocol"),
+            help_line("h/l \u{2190}/\u{2192}", "Move between panels"),
+            help_line("j/k in Filters", "Filter by protocol"),
+            help_line("Space in Filters", "Toggle dev ports"),
             help_line("a", "Toggle dev filter"),
             help_line("r", "Refresh port list"),
             help_line("o", "Open in browser"),
@@ -434,59 +436,6 @@ pub fn render_killing(frame: &mut Frame, app: &App) {
         .border_style(Style::default().fg(Color::Red));
 
     frame.render_widget(Paragraph::new(lines).block(block), area);
-}
-
-pub fn render_protocol_filter(frame: &mut Frame, app: &App) {
-    let ports = match app.ports.as_ref() {
-        Some(p) => p,
-        None => return,
-    };
-
-    let options = ["All", "TCP", "UDP"];
-    let height: u16 = options.len() as u16 + 2 + 1; // options + borders + instructions
-    let width: u16 = 30;
-    let area = popup_area(frame.area(), width, height);
-    frame.render_widget(Clear, area);
-
-    let mut lines: Vec<Line> = Vec::new();
-
-    for (i, label) in options.iter().enumerate() {
-        let marker = if ports.protocol_filter_cursor == i {
-            "> "
-        } else {
-            "  "
-        };
-
-        let is_active = match i {
-            0 => ports.protocol_filter.is_none(),
-            1 => ports.protocol_filter == Some(crate::ports::Protocol::Tcp),
-            2 => ports.protocol_filter == Some(crate::ports::Protocol::Udp),
-            _ => false,
-        };
-
-        let style = if is_active {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::White)
-        };
-
-        lines.push(Line::styled(format!("{}{}", marker, label), style));
-    }
-
-    lines.push(Line::styled(
-        "Enter: select  Esc: close",
-        Style::default().fg(Color::DarkGray),
-    ));
-
-    let block = Block::default()
-        .title(" Filter by protocol ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
-
-    let paragraph = Paragraph::new(lines).block(block);
-    frame.render_widget(paragraph, area);
 }
 
 pub fn render_errors(frame: &mut Frame, app: &App) {
