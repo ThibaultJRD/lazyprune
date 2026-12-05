@@ -185,6 +185,8 @@ pub struct PruneState {
     pub scan_params: Option<ScanParams>,
     /// Results smaller than this (in bytes) are left out
     pub min_size: u64,
+    /// Free space on the disk holding the scan root (None when unknown)
+    pub disk_free: Option<u64>,
 }
 
 pub struct App {
@@ -235,6 +237,7 @@ impl PruneState {
             tree_requested_path: None,
             scan_params: None,
             min_size: 0,
+            disk_free: None,
         }
     }
 
@@ -260,7 +263,16 @@ impl PruneState {
         self.tree_scroll = 0;
         self.list_state.select(Some(0));
         self.scan_rx = Some(crate::scanner::spawn_scan(params));
+        self.refresh_disk_free();
         true
+    }
+
+    /// Read the free space of the disk holding the scan root again
+    pub fn refresh_disk_free(&mut self) {
+        self.disk_free = self
+            .scan_params
+            .as_ref()
+            .and_then(|p| crate::scanner::free_space(&p.root));
     }
 
     /// Drain the scan channel non-blocking, adding results and tracking progress.
@@ -632,6 +644,7 @@ impl PruneState {
                         }
                         self.tree_cache.clear();
                         self.apply_filter();
+                        self.refresh_disk_free();
                         return true;
                     }
                 },
@@ -639,6 +652,7 @@ impl PruneState {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.delete_rx = None;
                     self.apply_filter();
+                    self.refresh_disk_free();
                     return true;
                 }
             }

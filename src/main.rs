@@ -186,6 +186,7 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::init();
     let mut app = App::new(rx, config);
     app.prune.scan_params = Some(scan_params);
+    app.prune.refresh_disk_free();
     app.prune.min_size = min_size;
     if cli.ports {
         app.active_tool = Tool::Ports;
