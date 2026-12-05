@@ -29,6 +29,9 @@ pub struct Config {
     pub root: String,
     #[serde(default)]
     pub skip: Vec<String>,
+    /// Items smaller than this are hidden (e.g. "10M"; "0" shows all)
+    #[serde(default)]
+    pub min_size: String,
     #[serde(default)]
     pub targets: Vec<Target>,
     #[serde(default)]
@@ -129,6 +132,7 @@ impl Config {
 struct UserConfigOverride {
     root: Option<String>,
     skip: Option<Vec<String>>,
+    min_size: Option<String>,
     targets: Option<Vec<Target>>,
     #[serde(default)]
     ports: Option<UserPortsOverride>,
@@ -147,6 +151,9 @@ impl UserConfigOverride {
         }
         if let Some(skip) = self.skip {
             config.skip = skip;
+        }
+        if let Some(min_size) = self.min_size {
+            config.min_size = min_size;
         }
         if let Some(targets) = self.targets {
             config.targets = targets;
@@ -216,6 +223,21 @@ mod tests {
     }
 
     #[test]
+    fn test_min_size_defaults_to_10m() {
+        assert_eq!(Config::load(None).unwrap().min_size, "10M");
+    }
+
+    #[test]
+    fn test_user_config_overrides_min_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&config_path, "min_size = \"0\"\n").unwrap();
+        let config = Config::load(Some(&config_path)).unwrap();
+        assert_eq!(config.min_size, "0");
+        assert_eq!(config.root, "~");
+    }
+
+    #[test]
     fn test_load_nonexistent_user_config() {
         let path = Path::new("/tmp/nonexistent_prune_config.toml");
         let config = Config::load(Some(path)).unwrap();
@@ -242,6 +264,28 @@ mod tests {
         assert_eq!(root("~/Projects"), home.join("Projects"));
         // Not a home reference: kept as is
         assert_eq!(root("~foo"), PathBuf::from("~foo"));
+    }
+
+    #[test]
+    fn test_default_fixed_paths_spare_user_data() {
+        // Data a default cache must never hold: deleting the cache would lose it
+        let home = dirs::home_dir().unwrap();
+        let user_data = [
+            "Library/Caches/deno/location_data", // Deno KV and localStorage
+            ".cache/deno/location_data",
+            ".ccache/ccache.conf", // ccache settings in the legacy dir
+            ".pub-cache/bin",      // tools from `pub global activate`
+        ];
+        let config = Config::load(None).unwrap();
+        for path in config.targets.iter().flat_map(|t| t.fixed_paths()) {
+            for data in user_data {
+                assert!(
+                    !home.join(data).starts_with(&path),
+                    "{} would delete {data}",
+                    path.display()
+                );
+            }
+        }
     }
 
     #[test]

@@ -151,6 +151,10 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
+    let min_size = resolve_min_size(cli.min_size, &config.min_size).unwrap_or_else(|e| {
+        eprintln!("Config error: {e}");
+        std::process::exit(1);
+    });
     let scan_params = scanner::ScanParams {
         root,
         targets,
@@ -159,7 +163,6 @@ fn main() -> io::Result<()> {
         include_tracked: cli.include_tracked,
     };
     let rx = scanner::spawn_scan(scan_params.clone());
-    let min_size = cli.min_size.unwrap_or(0);
 
     // Handle --dry-run: accumulate results with stats, then print
     if cli.dry_run {
@@ -376,6 +379,7 @@ fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
             app.prune.rescan();
         }
         KeyCode::Char('o') => open_prune_current(app),
+        KeyCode::Char('a') => app.prune.toggle_show_small(),
         KeyCode::Char('/') => app.mode = AppMode::Filter,
         KeyCode::Char('t') if !app.prune.available_types.is_empty() => {
             app.prune.type_filter_cursor = 0;
@@ -570,6 +574,14 @@ pub fn parse_size(s: &str) -> Result<u64, String> {
     match number.parse::<f64>() {
         Ok(n) if n.is_finite() && n >= 0.0 => Ok((n * multiplier as f64) as u64),
         _ => Err(err()),
+    }
+}
+
+/// Minimum size in bytes: `--min-size` when given, else the config's `min_size`
+pub fn resolve_min_size(cli: Option<u64>, config: &str) -> Result<u64, String> {
+    match cli {
+        Some(size) => Ok(size),
+        None => parse_size(config).map_err(|e| format!("invalid min_size in config: {e}")),
     }
 }
 
@@ -860,6 +872,22 @@ mod tests {
 
         press(&mut app, KeyCode::Enter);
         assert_eq!(app.focus, FocusPanel::Details);
+    }
+
+    #[test]
+    fn test_resolve_min_size() {
+        assert_eq!(resolve_min_size(None, "10M"), Ok(10 * 1024 * 1024));
+        assert_eq!(resolve_min_size(Some(0), "10M"), Ok(0));
+        assert!(resolve_min_size(None, "big").is_err());
+    }
+
+    #[test]
+    fn test_a_toggles_small_items_in_prune() {
+        let mut app = test_app(Tool::Prune);
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.prune.show_small);
+        press(&mut app, KeyCode::Char('a'));
+        assert!(!app.prune.show_small);
     }
 
     #[test]

@@ -14,8 +14,9 @@ pub struct FileProgress {
 
 /// Delete a directory tree like `fs::remove_dir_all`, counting the files removed
 /// (not dirs nor symlinks, like the scan) so that progress can be shown.
-/// A symlink is removed, never followed.
+/// A symlink is removed, never followed. Read-only dirs are made writable first.
 fn remove_dir_counting(path: &Path, files_done: &AtomicU64) -> std::io::Result<()> {
+    make_owner_writable(path)?;
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -29,6 +30,28 @@ fn remove_dir_counting(path: &Path, files_done: &AtomicU64) -> std::io::Result<(
         }
     }
     std::fs::remove_dir(path)
+}
+
+/// Delete one selected item, or nothing at all when its parent is read-only:
+/// its contents would go but not the item itself (e.g. a `dist` inside a
+/// read-only Go module), leaving it emptied and its owner broken.
+fn delete_target(path: &Path, files_done: &AtomicU64) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        nix::unistd::access(parent, nix::unistd::AccessFlags::W_OK)
+            .map_err(std::io::Error::from)?;
+    }
+    remove_dir_counting(path, files_done)
+}
+
+/// Let the owner remove a read-only directory's entries, like `go clean -modcache`
+/// does for the Go module cache. Fails when the user isn't the owner.
+fn make_owner_writable(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(dir)?.permissions().mode();
+    if mode & 0o200 == 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o200))?;
+    }
+    Ok(())
 }
 
 pub enum DeleteMessage {
@@ -183,8 +206,10 @@ pub struct PruneState {
     pub tree_requested_path: Option<std::path::PathBuf>,
     /// Parameters of the running scan, to run it again (None in tests)
     pub scan_params: Option<ScanParams>,
-    /// Results smaller than this (in bytes) are left out
+    /// Items smaller than this (in bytes) are hidden, unless `show_small`
     pub min_size: u64,
+    /// Show the items under `min_size` too (toggled with `a`)
+    pub show_small: bool,
     /// Free space on the disk holding the scan root (None when unknown)
     pub disk_free: Option<u64>,
 }
@@ -237,6 +262,7 @@ impl PruneState {
             tree_requested_path: None,
             scan_params: None,
             min_size: 0,
+            show_small: false,
             disk_free: None,
         }
     }
@@ -297,9 +323,10 @@ impl PruneState {
         loop {
             match rx.try_recv() {
                 Ok(msg) => match msg {
-                    ScanMessage::Found(result) if result.size < self.min_size => {}
                     ScanMessage::Found(result) => {
-                        if !self.available_types.contains(&result.target_name) {
+                        if self.shows_size(&result)
+                            && !self.available_types.contains(&result.target_name)
+                        {
                             self.available_types.push(result.target_name.clone());
                         }
                         let idx = self.items.len();
@@ -572,7 +599,7 @@ impl PruneState {
                         idx: *idx,
                         path: path_str,
                     });
-                    match remove_dir_counting(path, done) {
+                    match delete_target(path, done) {
                         Ok(()) => {
                             let _ = tx.send(DeleteMessage::Deleted {
                                 idx: *idx,
@@ -643,15 +670,7 @@ impl PruneState {
                         }
                         // Deselect all items (errored items stay in list but unselected)
                         self.selected.fill(false);
-                        // Drop types that no longer have items, and a filter on one of them
-                        let items = &self.items;
-                        self.available_types
-                            .retain(|t| items.iter().any(|i| &i.target_name == t));
-                        if let Some(ref tf) = self.type_filter
-                            && !self.available_types.contains(tf)
-                        {
-                            self.type_filter = None;
-                        }
+                        // apply_filter also drops types left without items, and a filter on one
                         self.tree_cache.clear();
                         self.apply_filter();
                         self.refresh_disk_free();
@@ -671,6 +690,39 @@ impl PruneState {
         false
     }
 
+    /// False for an item hidden for being under `min_size`
+    pub fn shows_size(&self, item: &ScanResult) -> bool {
+        self.show_small || item.size >= self.min_size
+    }
+
+    /// Items hidden for being under `min_size`
+    pub fn hidden_small_count(&self) -> usize {
+        self.items.iter().filter(|i| !self.shows_size(i)).count()
+    }
+
+    /// Show or hide the items under `min_size`
+    pub fn toggle_show_small(&mut self) {
+        self.show_small = !self.show_small;
+        self.apply_filter();
+    }
+
+    /// Types with at least one shown item, in first-seen order; a type filter
+    /// on a type no longer listed is cleared
+    fn refresh_available_types(&mut self) {
+        let mut types: Vec<String> = Vec::new();
+        for item in self.items.iter().filter(|i| self.shows_size(i)) {
+            if !types.contains(&item.target_name) {
+                types.push(item.target_name.clone());
+            }
+        }
+        self.available_types = types;
+        if let Some(ref tf) = self.type_filter
+            && !self.available_types.contains(tf)
+        {
+            self.type_filter = None;
+        }
+    }
+
     /// Count of selected items.
     pub fn selected_count(&self) -> usize {
         self.selected.iter().filter(|&&s| s).count()
@@ -678,6 +730,9 @@ impl PruneState {
 
     /// Check if a single item passes the current text and type filters.
     fn item_passes_filter(&self, item: &ScanResult) -> bool {
+        if !self.shows_size(item) {
+            return false;
+        }
         if !self.filter_text.is_empty() {
             let path_str = item.path.to_string_lossy().to_lowercase();
             if !path_str.contains(&self.filter_text.to_lowercase()) {
@@ -694,6 +749,7 @@ impl PruneState {
 
     /// Rebuild rows: filter, sort, and optionally group.
     pub fn apply_filter(&mut self) {
+        self.refresh_available_types();
         let mut base_indices: Vec<usize> = self
             .items
             .iter()
@@ -1414,6 +1470,44 @@ mod tests {
     }
 
     #[test]
+    fn test_delete_target_leaves_it_whole_when_parent_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        // A `dist` inside a read-only Go module: emptying it would corrupt the module
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join("pkg@v1");
+        std::fs::create_dir_all(module.join("dist")).unwrap();
+        std::fs::write(module.join("dist/app.js"), "x").unwrap();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let done = AtomicU64::new(0);
+        let result = delete_target(&module.join("dist"), &done);
+        let still_there = module.join("dist/app.js").exists();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(result.is_err());
+        assert!(still_there);
+        assert_eq!(done.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_remove_dir_counting_handles_read_only_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        // Go module cache layout: read-only module dirs holding read-only files
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join("mod/pkg@v1");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("f.go"), "package f").unwrap();
+        std::fs::set_permissions(module.join("f.go"), std::fs::Permissions::from_mode(0o444))
+            .unwrap();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let done = AtomicU64::new(0);
+        remove_dir_counting(&tmp.path().join("mod"), &done).unwrap();
+        assert!(!tmp.path().join("mod").exists());
+        assert_eq!(done.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
     fn test_remove_dir_counting_counts_files_and_keeps_symlink_targets() {
         use std::sync::atomic::{AtomicU64, Ordering};
         let dir = tempfile::tempdir().unwrap();
@@ -1571,8 +1665,8 @@ mod tests {
         assert!(!app.prune.rescan());
     }
 
-    #[test]
-    fn test_min_size_drops_small_results_and_their_type() {
+    /// Prune state with a 500-byte node_modules and a 10-byte dist, min size 100
+    fn app_with_small_item() -> App {
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(rx, Config::load(None).unwrap());
         app.prune.min_size = 100;
@@ -1586,8 +1680,37 @@ mod tests {
             .unwrap();
         tx.send(ScanMessage::Complete).unwrap();
         app.prune.poll_scan_results();
-        assert_eq!(app.prune.items.len(), 1);
+        app
+    }
+
+    #[test]
+    fn test_min_size_hides_small_items_and_their_type() {
+        let app = app_with_small_item();
+        assert_eq!(app.prune.items.len(), 2);
+        assert_eq!(visible(&app).len(), 1);
         assert_eq!(app.prune.available_types, vec!["node_modules".to_string()]);
+        assert_eq!(app.prune.hidden_small_count(), 1);
+    }
+
+    #[test]
+    fn test_toggle_show_small_reveals_hidden_items() {
+        let mut app = app_with_small_item();
+        app.prune.toggle_show_small();
+        assert_eq!(visible(&app).len(), 2);
+        assert_eq!(app.prune.available_types.len(), 2);
+        assert_eq!(app.prune.hidden_small_count(), 0);
+        app.prune.toggle_show_small();
+        assert_eq!(visible(&app).len(), 1);
+    }
+
+    #[test]
+    fn test_hiding_small_items_clears_a_filter_on_their_type() {
+        let mut app = app_with_small_item();
+        app.prune.toggle_show_small();
+        app.prune.type_filter = Some("dist".into());
+        app.prune.apply_filter();
+        app.prune.toggle_show_small();
+        assert_eq!(app.prune.type_filter, None);
     }
 
     #[test]

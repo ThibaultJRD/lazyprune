@@ -286,18 +286,29 @@ fn scan_dir<'scope>(path: PathBuf, ctx: &'scope ScanContext, scope: &rayon::Scop
             continue;
         }
 
-        // Skip list check: entries without '/' match by dir name,
-        // entries with '/' match by relative path from root
+        // Skip entries with '/' match by relative path from root: the user points
+        // at one precise place, hidden even when it is a target
         if ctx.skip.iter().any(|s| {
-            if s.contains('/') {
-                entry_path
+            s.contains('/')
+                && entry_path
                     .strip_prefix(&ctx.root)
-                    .map(|rel| rel == Path::new(s))
-                    .unwrap_or(false)
-            } else {
-                s == name_str
-            }
+                    .is_ok_and(|rel| rel == Path::new(s))
         }) {
+            continue;
+        }
+
+        let matched_target = ctx.targets.iter().find(|t| t.matches(&entry_path));
+
+        if let Some(target) = matched_target {
+            // Found a target — compute stats in this branch (single-pass)
+            // Nested targets are inherently excluded: we don't descend further.
+            // Reported even when skipped by name (a Unity `Library` vs `~/Library`)
+            report(entry_path, &target.name, ctx);
+            continue;
+        }
+
+        // Skip entries without '/' match by dir name: never walked into
+        if ctx.skip.iter().any(|s| !s.contains('/') && s == name_str) {
             continue;
         }
 
@@ -309,25 +320,17 @@ fn scan_dir<'scope>(path: PathBuf, ctx: &'scope ScanContext, scope: &rayon::Scop
             continue;
         }
 
-        let matched_target = ctx.targets.iter().find(|t| t.matches(&entry_path));
-
-        if let Some(target) = matched_target {
-            // Found a target — compute stats in this branch (single-pass)
-            // Nested targets are inherently excluded: we don't descend further
-            report(entry_path, &target.name, ctx);
-        } else {
-            // Not a target — spawn parallel exploration of this subtree
-            let count = ctx.dirs_scanned.fetch_add(1, Ordering::Relaxed) + 1;
-            if count.is_multiple_of(500) {
-                let _ = ctx.tx.send(ScanMessage::Progress {
-                    dirs_scanned: count,
-                });
-            }
-
-            scope.spawn(move |s| {
-                scan_dir(entry_path, ctx, s);
+        // Not a target — spawn parallel exploration of this subtree
+        let count = ctx.dirs_scanned.fetch_add(1, Ordering::Relaxed) + 1;
+        if count.is_multiple_of(500) {
+            let _ = ctx.tx.send(ScanMessage::Progress {
+                dirs_scanned: count,
             });
         }
+
+        scope.spawn(move |s| {
+            scan_dir(entry_path, ctx, s);
+        });
     }
 }
 
@@ -469,6 +472,70 @@ mod tests {
         let results = collect_scan_results(rx);
 
         assert_eq!(results.len(), 0);
+    }
+
+    /// A Unity project next to a home-like `Library` holding a JS project
+    fn unity_tree() -> TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("game/ProjectSettings")).unwrap();
+        fs::write(root.join("game/ProjectSettings/ProjectVersion.txt"), "").unwrap();
+        fs::create_dir_all(root.join("game/Library")).unwrap();
+        fs::write(root.join("game/Library/f"), "x").unwrap();
+        fs::create_dir_all(root.join("Library/p/node_modules")).unwrap();
+        fs::write(root.join("Library/p/package.json"), "{}").unwrap();
+        dir
+    }
+
+    fn unity_and_node_targets() -> Vec<Target> {
+        vec![
+            Target {
+                name: "Unity Library".to_string(),
+                dirs: vec!["Library".to_string()],
+                indicators: vec!["ProjectSettings/ProjectVersion.txt".to_string()],
+                paths: vec![],
+            },
+            Target {
+                name: "node_modules".to_string(),
+                dirs: vec!["node_modules".to_string()],
+                indicators: vec!["package.json".to_string()],
+                paths: vec![],
+            },
+        ]
+    }
+
+    fn scan_relative(root: &Path, skip: &[&str]) -> Vec<PathBuf> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let skip = skip.iter().map(|s| s.to_string()).collect();
+        scan(
+            root.to_path_buf(),
+            unity_and_node_targets(),
+            skip,
+            false,
+            false,
+            tx,
+        );
+        let mut found: Vec<PathBuf> = collect_scan_results(rx)
+            .into_iter()
+            .map(|r| r.path.strip_prefix(root).unwrap().to_path_buf())
+            .collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn test_scan_reports_name_skipped_dir_matching_target() {
+        let dir = unity_tree();
+        // `Library` at the root is no Unity project: skipped, never walked into
+        let found = scan_relative(dir.path(), &["Library"]);
+        assert_eq!(found, vec![PathBuf::from("game/Library")]);
+    }
+
+    #[test]
+    fn test_scan_path_skip_hides_matching_target() {
+        let dir = unity_tree();
+        let found = scan_relative(dir.path(), &["game/Library", "Library"]);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]
@@ -1004,15 +1071,54 @@ mod tests {
             ("next-app", "next.config.mjs", ".next"),
             ("nuxt-app", "nuxt.config.js", ".nuxt"),
             ("kts-app", "build.gradle.kts", "build"),
+            ("maven-app", "pom.xml", "target"),
+            ("rust-app", "Cargo.toml", "target"),
+            ("dotnet-app", "App.csproj", "bin"),
+            ("tf-infra", "main.tf", ".terraform"),
+            (
+                "unity-game",
+                "ProjectSettings/ProjectVersion.txt",
+                "Library",
+            ),
+            ("flutter-app", "pubspec.yaml", "build"),
+            ("cmake-app", "build/CMakeCache.txt", "build"),
+            ("clion-app", "CMakeLists.txt", "cmake-build-debug"),
+            // A `build` next to CMakeLists.txt that CMake never configured: sources
+            ("cmake-src", "CMakeLists.txt", "build"),
+            ("expo-app", "app.json", ".expo"),
+            // A home-like dir with a package.json: its .expo is Expo's global state
+            ("js-home", "package.json", ".expo"),
+            ("php-app", "composer.json", "vendor"),
+            ("go-app", "go.mod", "vendor"),
+            ("rails-app", "Gemfile", "vendor/bundle"),
+            ("py-app", "pyproject.toml", ".venv"),
+            ("py-lint", "setup.py", ".mypy_cache"),
+            ("swift-pkg", "Package.swift", ".build"),
+            ("ex-app", "mix.exs", "_build"),
+            ("hs-app", "app.cabal", "dist-newstyle"),
+            ("zig-app", "build.zig", ".zig-cache"),
+            ("ng-app", "angular.json", ".angular/cache"),
+            ("godot-game", "project.godot", ".godot"),
+            ("rn-app/android/app", "build.gradle", ".cxx"),
         ];
         for (project, indicator, target_dir) in layouts {
             fs::create_dir_all(root.join(project).join(target_dir)).unwrap();
-            fs::write(root.join(project).join(indicator), "").unwrap();
+            let indicator = root.join(project).join(indicator);
+            fs::create_dir_all(indicator.parent().unwrap()).unwrap();
+            fs::write(indicator, "").unwrap();
         }
 
-        let targets = crate::config::Config::load(None).unwrap().targets;
+        // Default skip list too: it holds "Library", which must not hide Unity's
+        let config = crate::config::Config::load(None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        scan(root.to_path_buf(), targets, vec![], false, false, tx);
+        scan(
+            root.to_path_buf(),
+            config.targets,
+            config.skip,
+            false,
+            false,
+            tx,
+        );
 
         let mut found: Vec<(String, String)> = collect_scan_results(rx)
             .into_iter()
@@ -1022,12 +1128,34 @@ mod tests {
             })
             .collect();
         found.sort();
-        let expected = [
+        let mut expected = vec![
             ("kts-app/build", "Gradle cache"),
             ("next-app/.next", "Next.js build"),
             ("nuxt-app/.nuxt", "Nuxt build"),
             ("yarn-app/.yarn/cache", "Yarn cache"),
+            ("maven-app/target", "Maven target"),
+            ("rust-app/target", "Rust target"),
+            ("dotnet-app/bin", ".NET build"),
+            ("tf-infra/.terraform", "Terraform cache"),
+            ("unity-game/Library", "Unity Library"),
+            ("flutter-app/build", "Flutter build"),
+            ("cmake-app/build", "CMake build"),
+            ("clion-app/cmake-build-debug", "CMake build"),
+            ("expo-app/.expo", "Expo cache"),
+            ("php-app/vendor", "Composer vendor"),
+            ("go-app/vendor", "Go vendor"),
+            ("rails-app/vendor/bundle", "Bundler vendor"),
+            ("py-app/.venv", "Python venv"),
+            ("py-lint/.mypy_cache", "Python tool caches"),
+            ("swift-pkg/.build", "SwiftPM build"),
+            ("ex-app/_build", "Elixir build"),
+            ("hs-app/dist-newstyle", "Cabal build"),
+            ("zig-app/.zig-cache", "Zig build"),
+            ("ng-app/.angular/cache", "Angular cache"),
+            ("godot-game/.godot", "Godot cache"),
+            ("rn-app/android/app/.cxx", "Gradle cache"),
         ];
+        expected.sort();
         let expected: Vec<(String, String)> = expected
             .iter()
             .map(|(p, n)| (p.to_string(), n.to_string()))
