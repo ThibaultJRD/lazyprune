@@ -14,8 +14,9 @@ pub struct FileProgress {
 
 /// Delete a directory tree like `fs::remove_dir_all`, counting the files removed
 /// (not dirs nor symlinks, like the scan) so that progress can be shown.
-/// A symlink is removed, never followed.
+/// A symlink is removed, never followed. Read-only dirs are made writable first.
 fn remove_dir_counting(path: &Path, files_done: &AtomicU64) -> std::io::Result<()> {
+    make_owner_writable(path)?;
     for entry in std::fs::read_dir(path)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
@@ -29,6 +30,28 @@ fn remove_dir_counting(path: &Path, files_done: &AtomicU64) -> std::io::Result<(
         }
     }
     std::fs::remove_dir(path)
+}
+
+/// Delete one selected item, or nothing at all when its parent is read-only:
+/// its contents would go but not the item itself (e.g. a `dist` inside a
+/// read-only Go module), leaving it emptied and its owner broken.
+fn delete_target(path: &Path, files_done: &AtomicU64) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        nix::unistd::access(parent, nix::unistd::AccessFlags::W_OK)
+            .map_err(std::io::Error::from)?;
+    }
+    remove_dir_counting(path, files_done)
+}
+
+/// Let the owner remove a read-only directory's entries, like `go clean -modcache`
+/// does for the Go module cache. Fails when the user isn't the owner.
+fn make_owner_writable(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::symlink_metadata(dir)?.permissions().mode();
+    if mode & 0o200 == 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode | 0o200))?;
+    }
+    Ok(())
 }
 
 pub enum DeleteMessage {
@@ -572,7 +595,7 @@ impl PruneState {
                         idx: *idx,
                         path: path_str,
                     });
-                    match remove_dir_counting(path, done) {
+                    match delete_target(path, done) {
                         Ok(()) => {
                             let _ = tx.send(DeleteMessage::Deleted {
                                 idx: *idx,
@@ -1411,6 +1434,44 @@ mod tests {
         tx.send(DeleteMessage::Error { idx: 2, err }).unwrap();
         app.prune.poll_delete_results();
         assert_eq!(running(&app), vec!["/b"]);
+    }
+
+    #[test]
+    fn test_delete_target_leaves_it_whole_when_parent_is_read_only() {
+        use std::os::unix::fs::PermissionsExt;
+        // A `dist` inside a read-only Go module: emptying it would corrupt the module
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join("pkg@v1");
+        std::fs::create_dir_all(module.join("dist")).unwrap();
+        std::fs::write(module.join("dist/app.js"), "x").unwrap();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let done = AtomicU64::new(0);
+        let result = delete_target(&module.join("dist"), &done);
+        let still_there = module.join("dist/app.js").exists();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        assert!(result.is_err());
+        assert!(still_there);
+        assert_eq!(done.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn test_remove_dir_counting_handles_read_only_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        // Go module cache layout: read-only module dirs holding read-only files
+        let tmp = tempfile::tempdir().unwrap();
+        let module = tmp.path().join("mod/pkg@v1");
+        std::fs::create_dir_all(&module).unwrap();
+        std::fs::write(module.join("f.go"), "package f").unwrap();
+        std::fs::set_permissions(module.join("f.go"), std::fs::Permissions::from_mode(0o444))
+            .unwrap();
+        std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        let done = AtomicU64::new(0);
+        remove_dir_counting(&tmp.path().join("mod"), &done).unwrap();
+        assert!(!tmp.path().join("mod").exists());
+        assert_eq!(done.load(Ordering::Relaxed), 1);
     }
 
     #[test]
