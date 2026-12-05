@@ -131,29 +131,49 @@ pub fn render_processing(frame: &mut Frame, app: &App) {
         })
         .collect();
 
-    // Width: the longest path + its percentage (+ indent and borders), within the terminal
+    // Sized for the whole deletion, not for what runs right now: resizing
+    // whenever an item starts or ends made the popup flicker.
+    // Width: the longest path of the deletion + its percentage (+ indent and
+    // borders), and the title at its final, widest counts; within the terminal
     let screen = frame.area();
-    let longest = running
-        .iter()
-        .map(|(p, _)| p.chars().count() + 10)
+    let deletion_paths = prune
+        .delete_files
+        .keys()
+        .filter_map(|&idx| prune.items.get(idx))
+        .map(|item| super::tilde_path(&item.path));
+    let longest = deletion_paths
+        .chain(running.iter().map(|(p, _)| p.clone()))
+        .map(|p| p.chars().count() + 10)
         .max()
         .unwrap_or(0) as u16;
+    let widest_title = format!(
+        " Deleting {total}/{total} · {files} / {files} files (100%) ",
+        total = prune.delete_total,
+        files = group_thousands(files_total),
+    );
     let width = longest
+        .max(widest_title.chars().count() as u16 + 2)
         .max(title.chars().count() as u16 + 2)
         .max(50)
         // Not clamp(): it panics when the terminal is narrower than the minimum
         .min(screen.width.saturating_sub(10));
 
-    // Height: one line per running item, or as many as fit followed by "+N more"
+    // Height: one line per deletion that can run at once (rayon runs one per
+    // thread), or as many as fit, the last one then saying "+N more"
     let fixed_rows: u16 = 5; // borders, blank, bar, blank
     let max_rows = screen.height.saturating_sub(fixed_rows + 4) as usize;
-    let (shown, hidden) = if running.len() > max_rows {
-        let shown = max_rows.saturating_sub(1);
+    let slots = prune
+        .delete_total
+        .min(rayon::current_num_threads())
+        .max(running.len());
+    let rows = slots.min(max_rows);
+    let (shown, hidden) = if running.len() > rows {
+        let shown = rows.saturating_sub(1);
         (shown, running.len() - shown)
     } else {
         (running.len(), 0)
     };
-    let height = fixed_rows + shown as u16 + u16::from(hidden > 0);
+    let height = fixed_rows + rows as u16;
     let area = popup_area(screen, width, height);
     frame.render_widget(Clear, area);
 
@@ -662,6 +682,64 @@ mod tests {
         assert!(screen.contains("25%"));
         assert!(screen.contains("/p/b/node_modules"));
         assert!(screen.contains("100%"));
+    }
+
+    /// (left, right, top, bottom) of the deletion popup's border
+    fn processing_popup_rect(app: &mut App) -> (usize, usize, u16, u16) {
+        let (width, height) = (100, 30);
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| crate::ui::render(f, app)).unwrap();
+        let buf = terminal.backend().buffer();
+        let row = |y: u16| -> Vec<String> {
+            (0..width)
+                .map(|x| buf[(x, y)].symbol().to_string())
+                .collect()
+        };
+        let top = (0..height)
+            .find(|&y| row(y).concat().contains("Deleting"))
+            .unwrap();
+        let left = row(top).iter().position(|s| s == "┌").unwrap();
+        let right = row(top).iter().rposition(|s| s == "┐").unwrap();
+        let bottom = (top..height)
+            .find(|&y| buf[(left as u16, y)].symbol() == "└")
+            .unwrap();
+        (left, right, top, bottom)
+    }
+
+    #[test]
+    fn test_processing_popup_keeps_its_size_while_items_finish() {
+        // Its size changing whenever a deletion starts or ends made it flicker
+        let paths = [
+            "/p/a-much-longer-project-name/with/nested/dirs/node_modules",
+            "/p/b/node_modules",
+            "/p/c/node_modules",
+        ];
+        let mut app = deleting_app(&[
+            (0, paths[0], 1_000, 500),
+            (1, paths[1], 1_000, 10),
+            (2, paths[2], 1_000, 10),
+        ]);
+        app.prune.items = paths
+            .iter()
+            .map(|p| ScanResult {
+                path: p.into(),
+                target_name: "node_modules".into(),
+                size: 1,
+                shared_size: 0,
+                last_modified: None,
+                file_count: 1_000,
+                git_root: None,
+            })
+            .collect();
+        app.prune.delete_total = 3;
+        let before = processing_popup_rect(&mut app);
+
+        // The long one is done: one line less, a shorter longest path
+        app.prune.delete_in_progress.retain(|(i, _)| *i != 0);
+        app.prune.delete_progress = 1;
+        let after = processing_popup_rect(&mut app);
+
+        assert_eq!(before, after);
     }
 
     #[test]
