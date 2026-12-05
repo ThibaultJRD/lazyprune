@@ -183,6 +183,8 @@ pub struct PruneState {
     pub tree_requested_path: Option<std::path::PathBuf>,
     /// Parameters of the running scan, to run it again (None in tests)
     pub scan_params: Option<ScanParams>,
+    /// Results smaller than this (in bytes) are left out
+    pub min_size: u64,
 }
 
 pub struct App {
@@ -232,6 +234,7 @@ impl PruneState {
             tree_debounce_at: None,
             tree_requested_path: None,
             scan_params: None,
+            min_size: 0,
         }
     }
 
@@ -272,6 +275,7 @@ impl PruneState {
         loop {
             match rx.try_recv() {
                 Ok(msg) => match msg {
+                    ScanMessage::Found(result) if result.size < self.min_size => {}
                     ScanMessage::Found(result) => {
                         if !self.available_types.contains(&result.target_name) {
                             self.available_types.push(result.target_name.clone());
@@ -1541,6 +1545,25 @@ mod tests {
         app.prune.scan_complete = false;
         app.prune.scan_params = Some(params_for(tmp.path()));
         assert!(!app.prune.rescan());
+    }
+
+    #[test]
+    fn test_min_size_drops_small_results_and_their_type() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = App::new(rx, Config::load(None).unwrap());
+        app.prune.min_size = 100;
+        tx.send(ScanMessage::Found(make_result(
+            "node_modules",
+            "/a/node_modules",
+            500,
+        )))
+        .unwrap();
+        tx.send(ScanMessage::Found(make_result("dist", "/a/dist", 10)))
+            .unwrap();
+        tx.send(ScanMessage::Complete).unwrap();
+        app.prune.poll_scan_results();
+        assert_eq!(app.prune.items.len(), 1);
+        assert_eq!(app.prune.available_types, vec!["node_modules".to_string()]);
     }
 
     #[test]

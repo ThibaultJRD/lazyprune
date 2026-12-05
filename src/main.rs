@@ -54,6 +54,10 @@ struct Cli {
     /// Start in ports mode (list and kill processes by port)
     #[arg(short = 'p', long)]
     ports: bool,
+
+    /// Hide directories smaller than this (e.g. 500K, 100M, 1.5G)
+    #[arg(long, value_parser = parse_size)]
+    min_size: Option<u64>,
 }
 
 fn main() -> io::Result<()> {
@@ -154,6 +158,7 @@ fn main() -> io::Result<()> {
         include_tracked: cli.include_tracked,
     };
     let rx = scanner::spawn_scan(scan_params.clone());
+    let min_size = cli.min_size.unwrap_or(0);
 
     // Handle --dry-run: accumulate results with stats, then print
     if cli.dry_run {
@@ -165,6 +170,7 @@ fn main() -> io::Result<()> {
                 _ => {}
             }
         }
+        results.retain(|r| r.size >= min_size);
         results.sort_by_key(|r| std::cmp::Reverse(r.size));
         for result in &results {
             println!(
@@ -180,6 +186,7 @@ fn main() -> io::Result<()> {
     let mut terminal = ratatui::init();
     let mut app = App::new(rx, config);
     app.prune.scan_params = Some(scan_params);
+    app.prune.min_size = min_size;
     if cli.ports {
         app.active_tool = Tool::Ports;
         app.ensure_ports_initialized();
@@ -527,6 +534,24 @@ pub fn format_duration(d: std::time::Duration) -> String {
     }
 }
 
+/// Parse a size like `1024`, `500K`, `100M`, `100MB` or `1.5G` (powers of 1024,
+/// case-insensitive). A fraction needs a unit: bytes are whole.
+pub fn parse_size(s: &str) -> Result<u64, String> {
+    let err = || format!("invalid size '{s}' (examples: 500K, 100M, 1.5G)");
+    let lower = s.trim().to_lowercase();
+    let without_b = lower.strip_suffix('b').unwrap_or(&lower);
+    let (number, multiplier) = match without_b.char_indices().last() {
+        Some((i, 'k')) => (&without_b[..i], 1u64 << 10),
+        Some((i, 'm')) => (&without_b[..i], 1 << 20),
+        Some((i, 'g')) => (&without_b[..i], 1 << 30),
+        _ => return without_b.parse::<u64>().map_err(|_| err()),
+    };
+    match number.parse::<f64>() {
+        Ok(n) if n.is_finite() && n >= 0.0 => Ok((n * multiplier as f64) as u64),
+        _ => Err(err()),
+    }
+}
+
 pub fn format_size(bytes: u64) -> String {
     const KB: u64 = 1024;
     const MB: u64 = 1024 * KB;
@@ -596,6 +621,27 @@ mod tests {
         // A missing path is kept as is: the scan then finds nothing
         let missing = PathBuf::from("/nonexistent/lazyprune");
         assert_eq!(resolve_root(missing.clone()), missing);
+    }
+
+    #[test]
+    fn test_parse_size() {
+        assert_eq!(parse_size("1024"), Ok(1024));
+        assert_eq!(parse_size("0"), Ok(0));
+        assert_eq!(parse_size("500k"), Ok(512_000));
+        assert_eq!(parse_size("100M"), Ok(104_857_600));
+        assert_eq!(parse_size("100MB"), Ok(104_857_600));
+        assert_eq!(parse_size("1.5G"), Ok(1_610_612_736));
+        assert_eq!(parse_size(" 2g "), Ok(2_147_483_648));
+        for bad in ["", "abc", "-1M", "1T", "M", "1.5"] {
+            assert!(parse_size(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn test_cli_parses_min_size() {
+        use clap::Parser;
+        let cli = Cli::try_parse_from(["lazyprune", "--min-size", "1K"]).unwrap();
+        assert_eq!(cli.min_size, Some(1024));
     }
 
     #[test]

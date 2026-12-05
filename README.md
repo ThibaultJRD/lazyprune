@@ -45,6 +45,7 @@ lazyprune --dry-run --ports          # Print open ports to stdout
 lazyprune -H / --hidden              # Also scan hidden directories (e.g. ~/.cache)
 lazyprune --include-tracked          # Also show directories holding files tracked by git
 lazyprune -D / --dir vendor          # Scan for arbitrary directory names (ad-hoc)
+lazyprune --min-size 100M            # Hide directories smaller than 100 MB
 lazyprune --init-config              # Generate config at ~/.config/lazyprune/config.toml
 ```
 
