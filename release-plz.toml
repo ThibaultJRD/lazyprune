@@ -36,10 +36,12 @@ trim = false
 commit_preprocessors = [
   { pattern = '(?m)^(.*) \(#[0-9]+\)$', replace = "${1}" },
 ]
-# One entry per pull request, linked, with its changes nested below:
-# - a squash commit: its title, then the "* type: subject" lines of its body
-# - several commits of one PR (merged before squash merges): its bare URL, which
-#   GitHub unfurls to the PR title in a list (a [#N](url) link stays "#N"), then each commit
+# One entry per pull request: its bare URL, which GitHub unfurls to the PR's title
+# and state in a list (a [#N](url) link, or a URL next to text, stays "#N"; files
+# like this CHANGELOG.md never unfurl), with its changes nested below:
+# - a squash commit: the "* type: subject" lines of its body, or its title if none
+# - several commits of one PR (merged before squash merges): each commit
+# A commit without PR is listed by its message.
 body = """
 ## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
 {% for group, commits in commits | group_by(attribute="group") %}
@@ -48,18 +50,24 @@ body = """
 {% for commit in commits -%}
 {% set pr = commit.remote.pr_number | default(value=0) -%}
 {% if pr and pr in shown_prs %}{% continue %}{% endif -%}
-{% if pr %}{% set_global shown_prs = shown_prs | concat(with=pr) %}{% endif -%}
-{% set link = "[#" ~ pr ~ "](" ~ remote.link ~ "/pull/" ~ pr ~ ")" -%}
-{% set pr_commits = commits | filter(attribute="remote.pr_number", value=pr) -%}
-{% if pr and pr_commits | length > 1 %}
+{% if not pr %}
+- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message | upper_first }}
+{%- continue %}{% endif -%}
+{% set_global shown_prs = shown_prs | concat(with=pr) -%}
+{% set pr_commits = commits | filter(attribute="remote.pr_number", value=pr) %}
 - {{ remote.link }}/pull/{{ pr }}
+{%- if pr_commits | length > 1 %}
 {%- for c in pr_commits %}
   - {% if c.breaking %}[**breaking**] {% endif %}{{ c.message | upper_first }}
 {%- endfor %}
 {%- else %}
-- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message | upper_first }}{% if pr %} ({{ link }}){% endif %}
+{%- if commit.breaking %}
+  - [**breaking**] {{ commit.message | upper_first }}
+{%- endif %}
+{%- set_global changes = 0 %}
 {%- for line in commit.body | default(value="") | split(pat="\n") %}
 {%- if line is starting_with("* ") %}
+{%- set_global changes = changes + 1 %}
 {%- set change = line | trim_start_matches(pat="* ") %}
 {%- set head = change | split(pat=": ") | first %}
 {%- set mark = "" %}
@@ -71,6 +79,9 @@ body = """
   - {{ mark }}{{ change | upper_first }}
 {%- endif %}
 {%- endfor %}
+{%- if changes == 0 and not commit.breaking %}
+  - {% if commit.scope %}*({{ commit.scope }})* {% endif %}{{ commit.message | upper_first }}
+{%- endif %}
 {%- endif %}
 {%- endfor %}
 {% endfor %}
