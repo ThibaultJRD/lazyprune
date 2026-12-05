@@ -120,8 +120,18 @@ impl Tool {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FocusPanel {
+    /// The tool's side panel: Types (Prune) or Filters (Ports)
+    Side,
     List,
     Details,
+}
+
+/// A line of the Types panel: all shown items (`name` None) or one type
+#[derive(Debug, Clone, PartialEq)]
+pub struct TypeRow {
+    pub name: Option<String>,
+    pub count: usize,
+    pub size: u64,
 }
 
 /// A row of the prune list.
@@ -184,7 +194,6 @@ pub struct PruneState {
     pub items_deleted: usize,
     pub scan_tick: u8,
     pub available_types: Vec<String>,
-    pub type_filter_cursor: usize,
     pub delete_rx: Option<mpsc::Receiver<DeleteMessage>>,
     pub delete_total: usize,
     pub delete_progress: usize,
@@ -244,7 +253,6 @@ impl PruneState {
             items_deleted: 0,
             scan_tick: 0,
             available_types: Vec::new(),
-            type_filter_cursor: 0,
             delete_rx: None,
             delete_total: 0,
             delete_progress: 0,
@@ -698,6 +706,68 @@ impl PruneState {
     /// Items hidden for being under `min_size`
     pub fn hidden_small_count(&self) -> usize {
         self.items.iter().filter(|i| !self.shows_size(i)).count()
+    }
+
+    /// Lines of the Types panel: All first, then each type by size, largest
+    /// first; counts and sizes over the items `shows_size` keeps
+    pub fn type_rows(&self) -> Vec<TypeRow> {
+        let shown: Vec<&ScanResult> = self.items.iter().filter(|i| self.shows_size(i)).collect();
+        let mut rows: Vec<TypeRow> = self
+            .available_types
+            .iter()
+            .map(|name| {
+                let of_type = shown.iter().filter(|i| &i.target_name == name);
+                TypeRow {
+                    name: Some(name.clone()),
+                    count: of_type.clone().count(),
+                    size: of_type.map(|i| i.size).sum(),
+                }
+            })
+            .collect();
+        rows.sort_by_key(|row| std::cmp::Reverse(row.size));
+        rows.insert(
+            0,
+            TypeRow {
+                name: None,
+                count: shown.len(),
+                size: shown.iter().map(|i| i.size).sum(),
+            },
+        );
+        rows
+    }
+
+    /// Row of the Types panel matching the type filter (0, All, when there is
+    /// none or its type is gone)
+    pub fn type_cursor(&self) -> usize {
+        self.type_rows()
+            .iter()
+            .position(|row| row.name == self.type_filter)
+            .unwrap_or(0)
+    }
+
+    /// Filter the list by the type of a Types panel row (clamped)
+    pub fn select_type_row(&mut self, row: usize) {
+        let rows = self.type_rows();
+        let row = row.min(rows.len() - 1);
+        self.type_filter = rows[row].name.clone();
+        self.apply_filter();
+    }
+
+    /// Selected items the filters keep out of the list
+    pub fn hidden_selected_count(&self) -> usize {
+        let visible: std::collections::HashSet<usize> = self
+            .rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::Item(i) => Some(*i),
+                Row::Group => None,
+            })
+            .collect();
+        self.selected
+            .iter()
+            .enumerate()
+            .filter(|&(i, &selected)| selected && !visible.contains(&i))
+            .count()
     }
 
     /// Show or hide the items under `min_size`
@@ -1748,6 +1818,74 @@ mod tests {
     fn test_open_command_on_empty_list_is_none() {
         let app = make_test_app(vec![]);
         assert!(app.prune.open_command().is_none());
+    }
+
+    fn three_items_app() -> App {
+        make_test_app(vec![
+            make_result("node_modules", "/a/node_modules", 100),
+            make_result("dist", "/b/dist", 300),
+            make_result("node_modules", "/c/node_modules", 50),
+        ])
+    }
+
+    fn row_names(app: &App) -> Vec<Option<String>> {
+        app.prune.type_rows().into_iter().map(|r| r.name).collect()
+    }
+
+    #[test]
+    fn test_type_rows_all_first_then_by_size() {
+        let app = three_items_app();
+        let rows = app.prune.type_rows();
+        assert_eq!(
+            row_names(&app),
+            vec![None, Some("dist".into()), Some("node_modules".into())]
+        );
+        assert_eq!((rows[0].count, rows[0].size), (3, 450));
+        assert_eq!((rows[1].count, rows[1].size), (1, 300));
+        assert_eq!((rows[2].count, rows[2].size), (2, 150));
+    }
+
+    #[test]
+    fn test_select_type_row_filters_and_all_clears() {
+        let mut app = three_items_app();
+        app.prune.select_type_row(1);
+        assert_eq!(app.prune.type_filter.as_deref(), Some("dist"));
+        assert_eq!(visible(&app), vec![1]);
+        app.prune.select_type_row(0);
+        assert_eq!(app.prune.type_filter, None);
+        assert_eq!(visible(&app).len(), 3);
+        // Out of range is clamped to the last row
+        app.prune.select_type_row(99);
+        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
+    }
+
+    #[test]
+    fn test_type_cursor_follows_filter_when_order_changes() {
+        let mut app = three_items_app();
+        app.prune.select_type_row(1); // dist, the largest type
+        app.prune.items[0].size = 1000; // node_modules grows past it
+        assert_eq!(row_names(&app)[1].as_deref(), Some("node_modules"));
+        assert_eq!(app.prune.type_cursor(), 2);
+        assert_eq!(row_names(&app)[2].as_deref(), Some("dist"));
+    }
+
+    #[test]
+    fn test_type_cursor_on_vanished_type_is_all() {
+        let mut app = three_items_app();
+        app.prune.type_filter = Some("gone".into());
+        assert_eq!(app.prune.type_cursor(), 0);
+        app.prune.apply_filter();
+        assert_eq!(app.prune.type_filter, None);
+    }
+
+    #[test]
+    fn test_hidden_selected_count() {
+        let mut app = three_items_app();
+        app.prune.selected[0] = true;
+        assert_eq!(app.prune.hidden_selected_count(), 0);
+        app.prune.filter_text = "/b/".into();
+        app.prune.apply_filter();
+        assert_eq!(app.prune.hidden_selected_count(), 1);
     }
 
     #[test]

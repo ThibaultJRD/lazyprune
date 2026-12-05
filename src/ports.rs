@@ -275,6 +275,15 @@ impl PortsState {
         }
     }
 
+    /// Selected ports the filters keep out of the list
+    pub fn hidden_selected_count(&self) -> usize {
+        self.selected
+            .iter()
+            .enumerate()
+            .filter(|&(i, &selected)| selected && !self.filtered_indices.contains(&i))
+            .count()
+    }
+
     /// Count of selected items.
     pub fn selected_count(&self) -> usize {
         self.selected.iter().filter(|&&s| s).count()

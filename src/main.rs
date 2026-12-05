@@ -262,10 +262,8 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             Tool::Prune => handle_prune_filter_key(app, key.code),
             Tool::Ports => handle_ports_filter_key(app, key.code),
         },
-        AppMode::SubFilter => match app.active_tool {
-            Tool::Prune => handle_type_filter_key(app, key.code),
-            Tool::Ports => handle_protocol_filter_key(app, key.code),
-        },
+        // Only Ports still picks a filter in a popup
+        AppMode::SubFilter => handle_protocol_filter_key(app, key.code),
         AppMode::Confirm => handle_confirm_key(app, key.code),
         AppMode::Help => handle_help_key(app, key.code),
         AppMode::Errors => handle_errors_key(app, key.code),
@@ -281,12 +279,24 @@ fn handle_normal_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('1') => switch_tool(app, Tool::Prune),
         KeyCode::Char('2') => switch_tool(app, Tool::Ports),
         KeyCode::Char('q') => app.exit = true,
-        KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc if app.focus == FocusPanel::Details => {
+        KeyCode::Char('?') => app.mode = AppMode::Help,
+        // Esc only closes things: quitting by accident is too easy otherwise
+        KeyCode::Esc => app.focus = FocusPanel::List,
+        // Panels, left to right: Side (Types/Filters), List, Details
+        KeyCode::Char('h') | KeyCode::Left if app.focus == FocusPanel::Details => {
             app.focus = FocusPanel::List;
         }
-        // Esc only closes things: quitting by accident is too easy otherwise
-        KeyCode::Esc => {}
+        KeyCode::Char('h') | KeyCode::Left
+            if app.focus == FocusPanel::List && app.active_tool == Tool::Prune =>
+        {
+            app.focus = FocusPanel::Side;
+        }
+        KeyCode::Char('l') | KeyCode::Right if app.focus == FocusPanel::Side => {
+            app.focus = FocusPanel::List;
+        }
         _ => match (app.active_tool, app.focus) {
+            (Tool::Prune, FocusPanel::Side) => handle_prune_types_key(app, key.code),
+            (Tool::Ports, FocusPanel::Side) => {}
             (Tool::Prune, FocusPanel::List) => handle_prune_list_key(app, key),
             (Tool::Prune, FocusPanel::Details) => handle_prune_details_key(app, key.code),
             (Tool::Ports, FocusPanel::List) => handle_ports_list_key(app, key),
@@ -381,12 +391,7 @@ fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('o') => open_prune_current(app),
         KeyCode::Char('a') => app.prune.toggle_show_small(),
         KeyCode::Char('/') => app.mode = AppMode::Filter,
-        KeyCode::Char('t') if !app.prune.available_types.is_empty() => {
-            app.prune.type_filter_cursor = 0;
-            app.mode = AppMode::SubFilter;
-        }
         KeyCode::Char('d') if app.prune.selected_count() > 0 => app.mode = AppMode::Confirm,
-        KeyCode::Char('?') => app.mode = AppMode::Help,
         KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => {
             if app.prune.current_item().is_some() {
                 app.focus = FocusPanel::Details;
@@ -412,6 +417,19 @@ fn handle_prune_details_key(app: &mut App, code: KeyCode) {
     }
 }
 
+/// Types panel: moving to a type filters the list at once
+fn handle_prune_types_key(app: &mut App, code: KeyCode) {
+    let cursor = app.prune.type_cursor();
+    match code {
+        KeyCode::Char('j') | KeyCode::Down => app.prune.select_type_row(cursor + 1),
+        KeyCode::Char('k') | KeyCode::Up => app.prune.select_type_row(cursor.saturating_sub(1)),
+        KeyCode::Char('g') | KeyCode::Home => app.prune.select_type_row(0),
+        // Clamped to the last row
+        KeyCode::Char('G') | KeyCode::End => app.prune.select_type_row(usize::MAX),
+        _ => {}
+    }
+}
+
 fn handle_prune_filter_key(app: &mut App, code: KeyCode) {
     match code {
         KeyCode::Esc => {
@@ -427,29 +445,6 @@ fn handle_prune_filter_key(app: &mut App, code: KeyCode) {
         KeyCode::Char(c) => {
             app.prune.filter_text.push(c);
             app.prune.apply_filter();
-        }
-        _ => {}
-    }
-}
-
-fn handle_type_filter_key(app: &mut App, code: KeyCode) {
-    match code {
-        KeyCode::Esc | KeyCode::Char('t') => app.mode = AppMode::Normal,
-        KeyCode::Char('j') | KeyCode::Down if !app.prune.available_types.is_empty() => {
-            let max = app.prune.available_types.len();
-            app.prune.type_filter_cursor = (app.prune.type_filter_cursor + 1).min(max);
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            app.prune.type_filter_cursor = app.prune.type_filter_cursor.saturating_sub(1);
-        }
-        KeyCode::Enter => {
-            // Cursor 0 is "All", then one entry per type
-            app.prune.type_filter = match app.prune.type_filter_cursor {
-                0 => None,
-                n => app.prune.available_types.get(n - 1).cloned(),
-            };
-            app.prune.apply_filter();
-            app.mode = AppMode::Normal;
         }
         _ => {}
     }
@@ -490,7 +485,6 @@ fn handle_ports_list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter if ports.current_item().is_some() => {
             app.focus = FocusPanel::Details;
         }
-        KeyCode::Char('?') => app.mode = AppMode::Help,
         _ => {}
     }
 }
@@ -735,7 +729,7 @@ mod tests {
     #[test]
     fn test_tool_switch_keys_from_every_panel() {
         for tool in [Tool::Prune, Tool::Ports] {
-            for focus in [FocusPanel::List, FocusPanel::Details] {
+            for focus in [FocusPanel::Side, FocusPanel::List, FocusPanel::Details] {
                 for (code, expected) in [
                     (
                         KeyCode::Tab,
@@ -762,7 +756,7 @@ mod tests {
     #[test]
     fn test_quit_and_back_keys() {
         for tool in [Tool::Prune, Tool::Ports] {
-            for focus in [FocusPanel::List, FocusPanel::Details] {
+            for focus in [FocusPanel::Side, FocusPanel::List, FocusPanel::Details] {
                 let mut app = test_app(tool);
                 app.focus = focus;
                 press(&mut app, KeyCode::Char('q'));
@@ -901,6 +895,53 @@ mod tests {
     }
 
     #[test]
+    fn test_prune_focus_moves_between_panels() {
+        let mut app = test_app(Tool::Prune);
+        let steps = [
+            (KeyCode::Char('h'), FocusPanel::Side),
+            (KeyCode::Char('h'), FocusPanel::Side),
+            (KeyCode::Char('l'), FocusPanel::List),
+            (KeyCode::Char('l'), FocusPanel::Details),
+            (KeyCode::Char('h'), FocusPanel::List),
+            (KeyCode::Left, FocusPanel::Side),
+            (KeyCode::Right, FocusPanel::List),
+        ];
+        for (code, expected) in steps {
+            press(&mut app, code);
+            assert_eq!(app.focus, expected, "{code:?}");
+        }
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.focus, FocusPanel::List);
+        assert!(!app.exit);
+    }
+
+    #[test]
+    fn test_prune_types_panel_keys_filter_live() {
+        let mut app = test_app(Tool::Prune);
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.prune.type_filter, None);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.prune.type_filter, None);
+    }
+
+    #[test]
+    fn test_list_keys_are_dead_in_types_panel() {
+        let mut app = test_app(Tool::Prune);
+        press(&mut app, KeyCode::Char(' '));
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.mode, AppMode::Normal);
+        press(&mut app, KeyCode::Char('/'));
+        assert_eq!(app.mode, AppMode::Normal);
+    }
+
+    #[test]
     fn test_prune_list_keys() {
         let mut app = test_app(Tool::Prune);
         press(&mut app, KeyCode::Char('d'));
@@ -912,13 +953,11 @@ mod tests {
         assert_eq!(app.mode, AppMode::Normal);
 
         press(&mut app, KeyCode::Char('t'));
-        assert_eq!(app.mode, AppMode::SubFilter);
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
-        press(&mut app, KeyCode::Char('t'));
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.prune.type_filter, None);
+        assert_eq!(
+            app.mode,
+            AppMode::Normal,
+            "t is gone: the Types panel filters"
+        );
 
         press(&mut app, KeyCode::Char('p'));
         assert!(app.prune.project_grouping);

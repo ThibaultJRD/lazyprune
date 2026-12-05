@@ -19,7 +19,7 @@ fn popup_area(area: Rect, width: u16, height: u16) -> Rect {
 }
 
 /// Keep the end of `s` within `max` chars, marking the cut with a leading `…`
-fn truncate_left(s: &str, max: usize) -> String {
+pub(super) fn truncate_left(s: &str, max: usize) -> String {
     let len = s.chars().count();
     if len <= max {
         return s.to_string();
@@ -95,7 +95,7 @@ pub fn render_confirm(frame: &mut Frame, app: &App) {
 }
 
 /// 1245120 -> "1 245 120"
-fn group_thousands(n: u64) -> String {
+pub(super) fn group_thousands(n: u64) -> String {
     let digits = n.to_string();
     let mut out = String::new();
     for (i, c) in digits.chars().enumerate() {
@@ -210,64 +210,6 @@ pub fn render_processing(frame: &mut Frame, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-pub fn render_sub_filter(frame: &mut Frame, app: &App) {
-    let type_count = app.prune.available_types.len();
-    // "All" + each type + blank line + instructions line
-    let height = (type_count as u16) + 1 + 2 + 1; // +1 for "All", +2 borders, +1 instructions
-
-    let width: u16 = 30;
-    let area = popup_area(frame.area(), width, height);
-    frame.render_widget(Clear, area);
-
-    let mut lines: Vec<Line> = Vec::new();
-
-    // "All" option at cursor 0
-    let all_marker = if app.prune.type_filter_cursor == 0 {
-        "> "
-    } else {
-        "  "
-    };
-    let all_style = if app.prune.type_filter.is_none() {
-        Style::default()
-            .fg(Color::Cyan)
-            .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(Color::White)
-    };
-    lines.push(Line::styled(format!("{}All", all_marker), all_style));
-
-    // Each type
-    for (i, t) in app.prune.available_types.iter().enumerate() {
-        let cursor_idx = i + 1;
-        let marker = if app.prune.type_filter_cursor == cursor_idx {
-            "> "
-        } else {
-            "  "
-        };
-        let style = if app.prune.type_filter.as_deref() == Some(t.as_str()) {
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(Color::White)
-        };
-        lines.push(Line::styled(format!("{}{}", marker, t), style));
-    }
-
-    lines.push(Line::styled(
-        "Enter: select  Esc: close",
-        Style::default().fg(Color::DarkGray),
-    ));
-
-    let block = Block::default()
-        .title(" Filter by type ")
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(Color::Cyan));
-
-    let paragraph = Paragraph::new(lines).block(block);
-    frame.render_widget(paragraph, area);
-}
-
 pub fn render_help(frame: &mut Frame, app: &App) {
     let lines = if app.active_tool == Tool::Ports {
         let lines = vec![
@@ -315,12 +257,13 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("/", "Filter by path"),
             help_line("s", "Cycle sort (size/name/date)"),
             help_line("p", "Toggle project grouping"),
-            help_line("t", "Filter by type"),
             help_line("r", "Rescan"),
             help_line("a", "Show/hide small items"),
             help_line("o", "Reveal in file manager"),
-            help_line("l/\u{2192}/Enter", "Open details panel"),
-            help_line("h/\u{2190}/Esc", "Back to list"),
+            help_line("h/l \u{2190}/\u{2192}", "Move between panels"),
+            help_line("j/k in Types", "Filter by type"),
+            help_line("Enter", "Open details panel"),
+            help_line("Esc", "Back to list"),
             help_line("y", "Copy path (in details)"),
             help_line("Tab", "Switch to Ports mode"),
             help_line("?", "Toggle help"),

@@ -4,6 +4,8 @@ pub mod list;
 pub mod popup;
 pub mod ports_details;
 pub mod ports_list;
+pub mod status;
+pub mod types;
 
 pub const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
@@ -17,7 +19,7 @@ pub fn tilde_path(path: &std::path::Path) -> String {
     }
 }
 
-use crate::app::{App, AppMode, Tool};
+use crate::app::{App, AppMode, FocusPanel, Tool};
 use crate::format_size;
 use ratatui::{
     Frame,
@@ -28,19 +30,34 @@ use ratatui::{
 };
 
 pub fn render(frame: &mut Frame, app: &mut App) {
-    let layout = layout::build(frame.area());
+    // Ports gets its Filters panel in a later step: Status alone for now
+    let has_side_panel = app.active_tool == Tool::Prune;
+    let layout = layout::build(frame.area(), app.focus, status::height(app), has_side_panel);
 
     render_tab_bar(frame, app, layout.tab_bar);
-    render_header(frame, app, layout.header);
+    if let Some(area) = layout.status {
+        status::render(frame, app, area);
+    }
+    if let Some(area) = layout.side {
+        types::render(frame, app, area);
+    }
 
     match app.active_tool {
         Tool::Prune => {
-            list::render(frame, app, layout.list);
-            details::render(frame, app, layout.details);
+            if let Some(area) = layout.list {
+                list::render(frame, app, area);
+            }
+            if let Some(area) = layout.details {
+                details::render(frame, app, area);
+            }
         }
         Tool::Ports => {
-            ports_list::render(frame, layout.list, app);
-            ports_details::render(frame, layout.details, app);
+            if let Some(area) = layout.list {
+                ports_list::render(frame, area, app);
+            }
+            if let Some(area) = layout.details {
+                ports_details::render(frame, area, app);
+            }
         }
     }
 
@@ -56,10 +73,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
             Tool::Prune => popup::render_processing(frame, app),
             Tool::Ports => popup::render_killing(frame, app),
         },
-        AppMode::SubFilter => match app.active_tool {
-            Tool::Prune => popup::render_sub_filter(frame, app),
-            Tool::Ports => popup::render_protocol_filter(frame, app),
-        },
+        // Only Ports still uses a popup to pick a filter
+        AppMode::SubFilter => popup::render_protocol_filter(frame, app),
         AppMode::Help => popup::render_help(frame, app),
         AppMode::Errors => popup::render_errors(frame, app),
         _ => {}
@@ -126,296 +141,75 @@ fn tab_bar_status(app: &App) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
-fn render_header(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let max_width = area.width as usize;
-
-    if app.active_tool == Tool::Ports {
-        let mut spans: Vec<Span> = vec![Span::raw(" ")];
-
-        if let Some(ports) = &app.ports {
-            let port_count = ports.filtered_indices.len();
-            let sort_label = ports.sort_mode.label();
-            let dev_filter_str = if ports.dev_filter_active { "ON" } else { "OFF" };
-            spans.push(Span::styled(
-                format!("{port_count} ports"),
-                Style::default().fg(Color::White),
-            ));
-            spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled("Sort: ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled(sort_label, Style::default().fg(Color::Cyan)));
-            spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
-            spans.push(Span::styled(
-                "Dev filter: ",
-                Style::default().fg(Color::DarkGray),
-            ));
-            spans.push(Span::styled(
-                dev_filter_str,
-                if ports.dev_filter_active {
-                    Style::default().fg(Color::Green)
-                } else {
-                    Style::default().fg(Color::DarkGray)
-                },
-            ));
-
-            if let Some(err) = &ports.scan_error {
-                spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
-                spans.push(Span::styled(
-                    format!("⚠ {err}"),
-                    Style::default().fg(Color::Red),
-                ));
-            }
-            if !ports.scan_complete {
-                let spinner = SPINNER_FRAMES[(ports.scan_tick as usize) % SPINNER_FRAMES.len()];
-                spans.push(Span::styled(" │ ", Style::default().fg(Color::DarkGray)));
-                spans.push(Span::styled(
-                    format!("{spinner} Scanning..."),
-                    Style::default().fg(Color::Yellow),
-                ));
-            }
-        } else {
-            spans.push(Span::styled(
-                "Ports not initialized",
-                Style::default().fg(Color::DarkGray),
-            ));
-        }
-
-        frame.render_widget(ratatui::widgets::Paragraph::new(Line::from(spans)), area);
-        return;
+/// Keys of the focused panel, shown in the footer: (key, action)
+fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
+    match (app.active_tool, app.focus) {
+        (Tool::Prune, FocusPanel::Side) => vec![("j/k", "type"), ("l", "items"), ("?", "help")],
+        (Tool::Prune, FocusPanel::List) => vec![
+            ("space", "select"),
+            ("d", "delete"),
+            ("/", "filter"),
+            ("s", "sort"),
+            ("p", "projects"),
+            ("a", "small"),
+            ("r", "rescan"),
+            ("o", "open"),
+            ("h", "types"),
+            ("l", "details"),
+            ("?", "help"),
+        ],
+        (Tool::Prune, FocusPanel::Details) => vec![
+            ("j/k", "scroll"),
+            ("y", "copy path"),
+            ("o", "open"),
+            ("h", "back"),
+            ("?", "help"),
+        ],
+        (Tool::Ports, FocusPanel::Side) => vec![("l", "ports"), ("?", "help")],
+        (Tool::Ports, FocusPanel::List) => vec![
+            ("space", "select"),
+            ("d", "kill"),
+            ("/", "filter"),
+            ("s", "sort"),
+            ("t", "protocol"),
+            ("a", "dev ports"),
+            ("r", "refresh"),
+            ("o", "open"),
+            ("l", "details"),
+            ("?", "help"),
+        ],
+        (Tool::Ports, FocusPanel::Details) => vec![("o", "open"), ("h", "back"), ("?", "help")],
     }
-
-    let mut spans: Vec<Span> = vec![Span::raw(" ")];
-
-    let type_label = match &app.prune.type_filter {
-        Some(t) => t.as_str(),
-        None => "All",
-    };
-
-    spans.extend(vec![
-        Span::styled("[Targets: ", Style::default().fg(Color::DarkGray)),
-        Span::styled(type_label, Style::default().fg(Color::Cyan)),
-        Span::styled("] ", Style::default().fg(Color::DarkGray)),
-        Span::styled("[Sort: ", Style::default().fg(Color::DarkGray)),
-        Span::styled(
-            app.prune.sort_mode.label(),
-            Style::default().fg(Color::Cyan),
-        ),
-        Span::styled("]  ", Style::default().fg(Color::DarkGray)),
-    ]);
-
-    if app.prune.project_grouping {
-        spans.push(Span::styled(
-            "[Project \u{2713}] ",
-            Style::default().fg(Color::Cyan),
-        ));
-    }
-
-    if app.prune.scan_complete {
-        let shown = || app.prune.items.iter().filter(|i| app.prune.shows_size(i));
-        let total_size: u64 = shown().map(|i| i.size).sum();
-        let total_span_text = format!("Total: {}", format_size(total_size));
-
-        // Calculate base width (prefix + total)
-        let prefix_width: usize = spans.iter().map(|s| s.content.len()).sum();
-        let total_section_width = 3 + total_span_text.len(); // " | " + total text
-
-        let available_for_types = max_width.saturating_sub(prefix_width + total_section_width);
-
-        // Try to fit type stats
-        let mut type_spans: Vec<Span> = Vec::new();
-        let mut types_shown = 0;
-        let mut current_type_width = 0;
-
-        for (i, type_name) in app.prune.available_types.iter().enumerate() {
-            let count = shown()
-                .filter(|item| item.target_name == *type_name)
-                .count();
-            let size: u64 = shown()
-                .filter(|item| item.target_name == *type_name)
-                .map(|i| i.size)
-                .sum();
-            let text = format!("{}: {} \u{00b7} {}", type_name, count, format_size(size));
-            let separator_width = if i > 0 { 3 } else { 0 }; // " | "
-            let entry_width = separator_width + text.len();
-
-            // Reserve space for potential "... +N more"
-            let remaining_types = app.prune.available_types.len() - i - 1;
-            let reserve = if remaining_types > 0 { 17 } else { 0 };
-
-            if current_type_width + entry_width + reserve > available_for_types && i > 0 {
-                let remaining = app.prune.available_types.len() - i;
-                type_spans.push(Span::styled(" | ", Style::default().fg(Color::DarkGray)));
-                type_spans.push(Span::styled(
-                    format!("... +{} more", remaining),
-                    Style::default().fg(Color::DarkGray),
-                ));
-                break;
-            }
-
-            if i > 0 {
-                type_spans.push(Span::styled(" | ", Style::default().fg(Color::DarkGray)));
-            }
-            type_spans.push(Span::styled(text, Style::default().fg(Color::White)));
-            current_type_width += entry_width;
-            types_shown += 1;
-        }
-
-        spans.extend(type_spans);
-
-        if types_shown > 0 || app.prune.available_types.is_empty() {
-            spans.push(Span::styled(" | ", Style::default().fg(Color::DarkGray)));
-        }
-        spans.push(Span::styled(
-            total_span_text,
-            Style::default()
-                .fg(Color::Green)
-                .add_modifier(Modifier::BOLD),
-        ));
-    } else {
-        let spinner = SPINNER_FRAMES[(app.prune.scan_tick as usize) % SPINNER_FRAMES.len()];
-        spans.push(Span::styled(
-            format!("{} Scanning... {} dirs", spinner, app.prune.dirs_scanned),
-            Style::default().fg(Color::Yellow),
-        ));
-        let found = app.prune.items.len();
-        if found > 0 {
-            spans.push(Span::styled(
-                format!(" | {} found", found),
-                Style::default().fg(Color::Green),
-            ));
-        }
-    }
-
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
+/// One line: the text filter being typed, or the focused panel's keys
 fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
-    let [line1_area, line2_area] =
-        Layout::vertical([Constraint::Length(1), Constraint::Length(1)]).areas(area);
-
-    if app.active_tool == Tool::Ports {
-        let line1 = match app.mode {
-            AppMode::Filter => Line::from(vec![
-                Span::styled(" /", Style::default().fg(Color::Cyan)),
-                Span::raw(
-                    app.ports
-                        .as_ref()
-                        .map(|p| p.filter_text.as_str())
-                        .unwrap_or(""),
-                ),
-                Span::styled("\u{2588}", Style::default().fg(Color::White)),
-                Span::styled(
-                    "  (Enter: apply, Esc: cancel)",
-                    Style::default().fg(Color::DarkGray),
-                ),
-            ]),
-            _ => Line::from(vec![
-                Span::styled(" Tab", Style::default().fg(Color::Cyan)),
-                Span::styled(":toggle  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("/", Style::default().fg(Color::Cyan)),
-                Span::styled(":filter  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("s", Style::default().fg(Color::Cyan)),
-                Span::styled(":sort  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("t", Style::default().fg(Color::Cyan)),
-                Span::styled(":proto  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("a", Style::default().fg(Color::Cyan)),
-                Span::styled(":dev filter  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("d", Style::default().fg(Color::Cyan)),
-                Span::styled(":kill  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("r", Style::default().fg(Color::Cyan)),
-                Span::styled(":refresh  ", Style::default().fg(Color::DarkGray)),
-                Span::styled("?", Style::default().fg(Color::Cyan)),
-                Span::styled(":help", Style::default().fg(Color::DarkGray)),
-            ]),
+    let line = if app.mode == AppMode::Filter {
+        let text = match app.active_tool {
+            Tool::Prune => app.prune.filter_text.as_str(),
+            Tool::Ports => app.ports.as_ref().map_or("", |p| p.filter_text.as_str()),
         };
-
-        let line2 = if let Some(ports) = &app.ports {
-            let selected = ports.selected_count();
-            if selected > 0 {
-                Line::from(vec![Span::styled(
-                    format!(" Selected: {selected} ports"),
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                )])
-            } else {
-                Line::from(Span::styled(
-                    format!(" {} total", ports.filtered_indices.len()),
-                    Style::default().fg(Color::DarkGray),
-                ))
-            }
-        } else {
-            Line::from(Span::styled("", Style::default()))
-        };
-
-        frame.render_widget(Paragraph::new(line1), line1_area);
-        frame.render_widget(Paragraph::new(line2), line2_area);
-        return;
-    }
-
-    // Prune footer (original behavior)
-    let line1 = match app.mode {
-        AppMode::Filter => Line::from(vec![
+        Line::from(vec![
             Span::styled(" /", Style::default().fg(Color::Cyan)),
-            Span::raw(&app.prune.filter_text),
+            Span::raw(text),
             Span::styled("\u{2588}", Style::default().fg(Color::White)),
             Span::styled(
                 "  (Enter: apply, Esc: cancel)",
                 Style::default().fg(Color::DarkGray),
             ),
-        ]),
-        _ => Line::from(vec![
-            Span::styled(" j/k", Style::default().fg(Color::Cyan)),
-            Span::styled(": navigate  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("space", Style::default().fg(Color::Cyan)),
-            Span::styled(": select  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("d", Style::default().fg(Color::Cyan)),
-            Span::styled(": delete  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("/", Style::default().fg(Color::Cyan)),
-            Span::styled(": filter  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("s", Style::default().fg(Color::Cyan)),
-            Span::styled(": sort  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("p", Style::default().fg(Color::Cyan)),
-            Span::styled(": project  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("?", Style::default().fg(Color::Cyan)),
-            Span::styled(": help  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("l", Style::default().fg(Color::Cyan)),
-            Span::styled(": details  ", Style::default().fg(Color::DarkGray)),
-            Span::styled("q", Style::default().fg(Color::Cyan)),
-            Span::styled(": quit", Style::default().fg(Color::DarkGray)),
-        ]),
-    };
-
-    let selected = app.prune.selected_count();
-    let line2 = if selected > 0 {
-        Line::from(vec![Span::styled(
-            format!(
-                " Selected: {} ({})",
-                selected,
-                format_size(app.prune.selected_size())
-            ),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )])
+        ])
     } else {
-        Line::from(Span::styled(
-            format!(
-                " {} total",
-                format_size(
-                    app.prune
-                        .items
-                        .iter()
-                        .filter(|i| app.prune.shows_size(i))
-                        .map(|i| i.size)
-                        .sum::<u64>()
-                )
-            ),
-            Style::default().fg(Color::DarkGray),
-        ))
+        let mut spans = vec![Span::raw(" ")];
+        for (key, action) in footer_hints(app) {
+            spans.push(Span::styled(key, Style::default().fg(Color::Cyan)));
+            spans.push(Span::styled(
+                format!(" {action}  "),
+                Style::default().fg(Color::DarkGray),
+            ));
+        }
+        Line::from(spans)
     };
-
-    frame.render_widget(Paragraph::new(line1), line1_area);
-    frame.render_widget(Paragraph::new(line2), line2_area);
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 #[cfg(test)]
@@ -524,25 +318,103 @@ mod tests {
         render_prune(&mut app, 30);
     }
 
+    fn item(path: &str, name: &str, size: u64) -> crate::scanner::ScanResult {
+        crate::scanner::ScanResult {
+            path: path.into(),
+            target_name: name.into(),
+            size,
+            shared_size: 0,
+            last_modified: None,
+            file_count: 1,
+            git_root: None,
+        }
+    }
+
+    /// Prune app with a node_modules (100 B) and a dist (300 B), scan complete
+    fn prune_app_with_items() -> App {
+        let mut app = prune_app();
+        app.prune.items = vec![
+            item("/a/node_modules", "node_modules", 100),
+            item("/b/dist", "dist", 300),
+        ];
+        app.prune.selected = vec![false; 2];
+        app.prune.scan_complete = true;
+        app.prune.apply_filter();
+        app
+    }
+
     #[test]
-    fn test_ports_header_shows_scan_error() {
-        let (_tx, rx) = std::sync::mpsc::channel();
-        let mut app = App::new(rx, Config::load(None).unwrap());
+    fn test_prune_status_and_types_panels() {
+        let mut app = prune_app_with_items();
+        let screen = render_prune(&mut app, 120);
+        for text in [
+            "Status",
+            "Types",
+            "All",
+            "dist",
+            "Sort  Size ↓",
+            "● none selected",
+        ] {
+            assert!(screen.contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn test_status_tells_hidden_selections() {
+        let mut app = prune_app_with_items();
+        app.prune.selected[0] = true;
+        app.prune.filter_text = "/b/".into();
+        app.prune.apply_filter();
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("● 1 · 100 B · 1 hidden"));
+    }
+
+    #[test]
+    fn test_ports_status_shows_scan_error() {
+        let mut app = prune_app();
         let mut ports = PortsState::new();
         ports.scan_complete = true;
         ports.scan_error = Some("lsof failed: not found".into());
         app.ports = Some(ports);
         app.active_tool = Tool::Ports;
-
-        let mut terminal = Terminal::new(TestBackend::new(120, 20)).unwrap();
-        terminal.draw(|f| super::render(f, &mut app)).unwrap();
-        let screen: String = terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|c| c.symbol())
-            .collect();
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("Status"));
         assert!(screen.contains("lsof failed: not found"));
+
+        app.ports.as_mut().unwrap().scan_complete = false;
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("Scanning"));
+    }
+
+    #[test]
+    fn test_footer_follows_focus() {
+        let mut app = prune_app_with_items();
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("d delete"));
+        app.focus = crate::app::FocusPanel::Side;
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("j/k type"));
+        assert!(!screen.contains("d delete"));
+    }
+
+    #[test]
+    fn test_narrow_layouts() {
+        use crate::app::FocusPanel;
+        let mut app = prune_app_with_items();
+        // 70-99: details takes the list's place when focused
+        app.focus = FocusPanel::Details;
+        let screen = render_prune(&mut app, 80);
+        assert!(screen.contains("Details"));
+        assert!(!screen.contains("┌ 2 items"), "list hidden");
+        assert!(screen.contains("Types"));
+        // < 70: only the focused panel
+        app.focus = FocusPanel::Side;
+        let screen = render_prune(&mut app, 60);
+        assert!(screen.contains("Types"));
+        assert!(!screen.contains("Details"));
+        app.focus = FocusPanel::List;
+        let screen = render_prune(&mut app, 60);
+        assert!(screen.contains("┌ 2 items"));
+        assert!(!screen.contains("Types"));
     }
 }
