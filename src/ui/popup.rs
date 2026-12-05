@@ -224,7 +224,7 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("s", "Cycle sort"),
             help_line("h/l \u{2190}/\u{2192}", "Move between panels"),
             help_line("j/k in Filters", "Filter by protocol"),
-            help_line("Space in Filters", "Toggle dev ports"),
+            help_line("Space in Filters", "Select ports, toggle dev"),
             help_line("a", "Toggle dev filter"),
             help_line("r", "Refresh port list"),
             help_line("o", "Open in browser"),
@@ -264,6 +264,7 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("o", "Reveal in file manager"),
             help_line("h/l \u{2190}/\u{2192}", "Move between panels"),
             help_line("j/k in Types", "Filter by type"),
+            help_line("Space in Types", "Select the whole type"),
             help_line("Enter", "Open details panel"),
             help_line("Esc", "Back to list"),
             help_line("y", "Copy path (in details)"),
@@ -744,7 +745,7 @@ mod tests {
         app.ports = Some(crate::ports::PortsState::new());
         app.mode = AppMode::Help;
         let screen = render_screen(&mut app, 100, 30);
-        assert!(screen.contains("Space in Filters  Toggle dev ports"));
+        assert!(screen.contains("Space in Filters  Select ports, toggle dev"));
         assert!(screen.contains("j/k in Filters  "));
     }
 

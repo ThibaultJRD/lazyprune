@@ -164,7 +164,18 @@ pub(crate) fn render_empty_message(
 /// Keys of the focused panel, shown in the footer: (key, action)
 fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
     match (app.active_tool, app.focus) {
-        (Tool::Prune, FocusPanel::Side) => vec![("j/k", "type"), ("l", "items"), ("?", "help")],
+        (Tool::Prune, FocusPanel::Side) => vec![
+            ("j/k", "type"),
+            ("space", "select type"),
+            ("d", "delete"),
+            ("l", "items"),
+            ("s", "sort"),
+            ("a", "small"),
+            ("/", "filter"),
+            ("p", "projects"),
+            ("r", "rescan"),
+            ("?", "help"),
+        ],
         // Most used first: what doesn't fit is dropped, "? help" always stays
         (Tool::Prune, FocusPanel::List) => vec![
             ("space", "select"),
@@ -188,8 +199,13 @@ fn footer_hints(app: &App) -> Vec<(&'static str, &'static str)> {
         ],
         (Tool::Ports, FocusPanel::Side) => vec![
             ("j/k", "filter"),
-            ("space", "dev ports"),
+            ("space", "select / toggle"),
+            ("d", "kill"),
             ("l", "ports"),
+            ("s", "sort"),
+            ("a", "dev ports"),
+            ("/", "filter"),
+            ("r", "refresh"),
             ("?", "help"),
         ],
         (Tool::Ports, FocusPanel::List) => vec![
@@ -463,7 +479,7 @@ mod tests {
         app.focus = crate::app::FocusPanel::Side;
         let screen = render_prune(&mut app, 120);
         assert!(screen.contains("j/k type"));
-        assert!(!screen.contains("d delete"));
+        assert!(screen.contains("space select type"));
     }
 
     #[test]
