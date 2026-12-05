@@ -30,13 +30,47 @@ commit_parsers = [
   { message = "^(refactor|test|docs|ci|chore|build|style)", group = "<!-- 3 -->Maintenance" },
   { message = "^.*", group = "<!-- 4 -->Other" },
 ]
-# Each change links to the pull request it came from
+# Keep the nested lists' indentation (trim strips every line)
+trim = false
+# PRs are squash-merged: a squash commit's title is its PR title (GitHub adds " (#N)")
+commit_preprocessors = [
+  { pattern = '(?m)^(.*) \(#[0-9]+\)$', replace = "${1}" },
+]
+# One entry per pull request, linked, with its changes nested below:
+# - a squash commit: its title, then the "* type: subject" lines of its body
+# - several commits of one PR (merged before squash merges): "#N", then each commit
 body = """
 ## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
 {% for group, commits in commits | group_by(attribute="group") %}
 ### {{ group | striptags | trim }}
-{% for commit in commits %}
-- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message | upper_first }}{% if commit.remote.pr_number %} ([#{{ commit.remote.pr_number }}]({{ remote.link }}/pull/{{ commit.remote.pr_number }})){% endif %}
+{% set_global shown_prs = [] -%}
+{% for commit in commits -%}
+{% set pr = commit.remote.pr_number | default(value=0) -%}
+{% if pr and pr in shown_prs %}{% continue %}{% endif -%}
+{% if pr %}{% set_global shown_prs = shown_prs | concat(with=pr) %}{% endif -%}
+{% set link = "[#" ~ pr ~ "](" ~ remote.link ~ "/pull/" ~ pr ~ ")" -%}
+{% set pr_commits = commits | filter(attribute="remote.pr_number", value=pr) -%}
+{% if pr and pr_commits | length > 1 %}
+- {{ link }}
+{%- for c in pr_commits %}
+  - {% if c.breaking %}[**breaking**] {% endif %}{{ c.message | upper_first }}
+{%- endfor %}
+{%- else %}
+- {% if commit.scope %}*({{ commit.scope }})* {% endif %}{% if commit.breaking %}[**breaking**] {% endif %}{{ commit.message | upper_first }}{% if pr %} ({{ link }}){% endif %}
+{%- for line in commit.body | default(value="") | split(pat="\n") %}
+{%- if line is starting_with("* ") %}
+{%- set change = line | trim_start_matches(pat="* ") %}
+{%- set head = change | split(pat=": ") | first %}
+{%- set mark = "" %}
+{#- Strip a type prefix (feat, feat(ui), feat!) but not prose like "Update docs: add foo" #}
+{%- if change is containing(": ") and head is not containing(" ") %}
+{%- if head is ending_with("!") %}{% set mark = "[**breaking**] " %}{% endif %}
+{%- set change = change | split(pat=": ") | slice(start=1) | join(sep=": ") %}
+{%- endif %}
+  - {{ mark }}{{ change | upper_first }}
+{%- endif %}
+{%- endfor %}
+{%- endif %}
 {%- endfor %}
 {% endfor %}
 """
