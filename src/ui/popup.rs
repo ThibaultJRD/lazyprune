@@ -1,4 +1,4 @@
-use crate::app::{App, Tool};
+use crate::app::{App, RunningServer, ServerCheck, Tool};
 use crate::format_size;
 use ratatui::{
     Frame,
@@ -36,17 +36,59 @@ pub fn render_confirm(frame: &mut Frame, app: &App) {
 
     let title = format!("Delete {} items? ({})", count, size_label);
 
-    let max_show = 15;
+    // Dev servers running in the projects being deleted: deleting their
+    // dependencies breaks them
+    let check = app.prune.server_check.as_ref();
+    let checking = matches!(check, Some(ServerCheck::Running { .. }));
+    let servers: &[RunningServer] = match check {
+        Some(ServerCheck::Done(servers)) => servers,
+        _ => &[],
+    };
+    let max_servers = 5;
+    let server_rows = match check {
+        Some(ServerCheck::Running { .. } | ServerCheck::Failed(_)) => 2,
+        _ if !servers.is_empty() => {
+            2 + servers.len().min(max_servers) + usize::from(servers.len() > max_servers)
+        }
+        _ => 0,
+    };
+
+    // Up to 15 paths, fewer when the terminal is short: the warning and the
+    // keys must stay visible (a row goes to "... and N more" when some are cut)
+    let fixed_rows = 1 + server_rows + 2 + 2; // blank, warning, blank + keys, borders
+    let limit = (frame.area().height as usize)
+        .saturating_sub(2 + fixed_rows)
+        .min(15);
+    let max_show = if count <= limit {
+        count
+    } else {
+        limit.saturating_sub(1).max(1)
+    };
     let paths: Vec<String> = selected
         .iter()
         .take(max_show)
         .map(|item| super::tilde_path(&item.path))
         .collect();
+    let server_lines: Vec<String> = servers
+        .iter()
+        .take(max_servers)
+        .map(|s| {
+            let ports: Vec<String> = s.ports.iter().map(u16::to_string).collect();
+            let label = if ports.len() == 1 { "port" } else { "ports" };
+            format!(
+                "    {} ({label} {}) in {}",
+                s.process,
+                ports.join(", "),
+                super::tilde_path(&s.cwd)
+            )
+        })
+        .collect();
 
-    // Width: adapt to the longest path (+ indent and borders), within the terminal
+    // Width: adapt to the longest path or warning (+ indent and borders), within the terminal
     let longest = paths
         .iter()
         .map(|p| p.chars().count() + 4)
+        .chain(server_lines.iter().map(|l| l.chars().count() + 2))
         .max()
         .unwrap_or(0) as u16;
     let title_len = title.len() as u16 + 4; // borders + padding
@@ -73,13 +115,60 @@ pub fn render_confirm(frame: &mut Frame, app: &App) {
         ));
     }
 
+    let dim = Style::default().fg(Color::DarkGray);
+    match check {
+        Some(ServerCheck::Running { .. }) => {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled("  Checking for running dev servers…", dim));
+        }
+        Some(ServerCheck::Failed(err)) => {
+            lines.push(Line::raw(""));
+            let text = format!("  Couldn't check for running servers: {err}");
+            lines.push(Line::styled(
+                super::types::truncate_end(&text, room + 2),
+                dim,
+            ));
+        }
+        _ if !servers.is_empty() => {
+            lines.push(Line::raw(""));
+            lines.push(Line::styled(
+                "  ⚠ Running in these projects:",
+                Style::default().fg(Color::Yellow),
+            ));
+            for line in &server_lines {
+                lines.push(Line::styled(
+                    super::types::truncate_end(line, room + 2),
+                    Style::default().fg(Color::White),
+                ));
+            }
+            if servers.len() > max_servers {
+                lines.push(Line::styled(
+                    format!("    … and {} more", servers.len() - max_servers),
+                    dim,
+                ));
+            }
+        }
+        _ => {}
+    }
+
     lines.push(Line::raw(""));
-    lines.push(Line::from(vec![
-        Span::styled("  [Enter]", Style::default().fg(Color::Yellow)),
-        Span::raw(" Confirm  "),
-        Span::styled("[Esc]", Style::default().fg(Color::Yellow)),
-        Span::raw(" Cancel"),
-    ]));
+    let key = Style::default().fg(Color::Yellow);
+    lines.push(if checking {
+        // Enter waits for the check: its warning must not be skipped
+        Line::from(vec![Span::styled("  [Esc]", key), Span::raw(" Cancel")])
+    } else {
+        let confirm = if servers.is_empty() {
+            " Confirm  "
+        } else {
+            " Delete anyway  "
+        };
+        Line::from(vec![
+            Span::styled("  [Enter]", key),
+            Span::raw(confirm),
+            Span::styled("[Esc]", key),
+            Span::raw(" Cancel"),
+        ])
+    });
     let height = lines.len() as u16 + 2; // +2 for borders
 
     let area = popup_area(frame.area(), width, height);
@@ -649,6 +738,91 @@ mod tests {
         let screen = render_screen(&mut app, 70, 20);
         assert!(screen.contains("my-project/node_modules"));
         assert!(screen.contains("42%"));
+    }
+
+    /// Confirmation popup for one selected item, with the given server check
+    fn confirm_screen(check: crate::app::ServerCheck) -> String {
+        let mut app = test_app();
+        app.prune.items = vec![ScanResult {
+            path: "/p/foo/node_modules".into(),
+            target_name: "node_modules".into(),
+            size: 1,
+            shared_size: 0,
+            last_modified: None,
+            file_count: 1,
+            git_root: None,
+        }];
+        app.prune.selected = vec![true];
+        app.prune.apply_filter();
+        app.prune.server_check = Some(check);
+        app.mode = AppMode::Confirm;
+        render_screen(&mut app, 100, 30)
+    }
+
+    #[test]
+    fn test_confirm_shows_running_servers() {
+        let home = dirs::home_dir().unwrap();
+        let screen = confirm_screen(crate::app::ServerCheck::Done(vec![
+            crate::app::RunningServer {
+                process: "node".into(),
+                ports: vec![3000],
+                cwd: home.join("x"),
+            },
+            crate::app::RunningServer {
+                process: "vite".into(),
+                ports: vec![5173, 5174],
+                cwd: home.join("y"),
+            },
+        ]));
+        assert!(screen.contains("Running in these projects"));
+        assert!(screen.contains("node (port 3000) in ~/x"));
+        assert!(screen.contains("vite (ports 5173, 5174) in ~/y"));
+        assert!(screen.contains("Delete anyway"));
+    }
+
+    #[test]
+    fn test_confirm_keeps_its_keys_on_a_small_terminal() {
+        let mut app = test_app();
+        app.prune.items = (0..20)
+            .map(|i| ScanResult {
+                path: format!("/p/project-{i}/node_modules").into(),
+                target_name: "node_modules".into(),
+                size: 1,
+                shared_size: 0,
+                last_modified: None,
+                file_count: 1,
+                git_root: None,
+            })
+            .collect();
+        app.prune.selected = vec![true; 20];
+        app.prune.apply_filter();
+        let servers = (0..6)
+            .map(|i| crate::app::RunningServer {
+                process: "node".into(),
+                ports: vec![3000 + i],
+                cwd: format!("/p/project-{i}").into(),
+            })
+            .collect();
+        app.prune.server_check = Some(crate::app::ServerCheck::Done(servers));
+        app.mode = AppMode::Confirm;
+        let screen = render_screen(&mut app, 100, 24);
+        assert!(screen.contains("Delete anyway"), "keys still shown");
+        assert!(screen.contains("Running in these projects"));
+    }
+
+    #[test]
+    fn test_confirm_while_checking() {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let screen = confirm_screen(crate::app::ServerCheck::Running { rx, found: vec![] });
+        assert!(screen.contains("Checking for running dev servers"));
+        assert!(!screen.contains("[Enter]"), "Enter waits for the check");
+    }
+
+    #[test]
+    fn test_confirm_when_check_failed() {
+        let screen = confirm_screen(crate::app::ServerCheck::Failed("lsof failed".into()));
+        assert!(screen.contains("Couldn't check for running servers"));
+        assert!(screen.contains("[Enter]"));
     }
 
     #[test]

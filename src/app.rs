@@ -1,5 +1,5 @@
 use crate::config::{Config, parse_port_filter};
-use crate::ports::PortsState;
+use crate::ports::{PortInfo, PortScanMessage, PortsState};
 use crate::scanner::{ScanMessage, ScanParams, ScanResult};
 use ratatui::widgets::ListState;
 use std::path::Path;
@@ -125,6 +125,66 @@ pub enum FocusPanel {
     Details,
 }
 
+/// A process listening on ports from inside a project being deleted
+#[derive(Debug, Clone, PartialEq)]
+pub struct RunningServer {
+    pub process: String,
+    pub ports: Vec<u16>,
+    pub cwd: std::path::PathBuf,
+}
+
+/// Looking for dev servers running in the projects about to be deleted
+pub enum ServerCheck {
+    Running {
+        rx: mpsc::Receiver<PortScanMessage>,
+        found: Vec<PortInfo>,
+    },
+    Done(Vec<RunningServer>),
+    Failed(String),
+}
+
+/// The project an item belongs to: its git repo, else its parent dir. None
+/// for home and the root: every process under them would seem to use it.
+pub fn item_project_dir(item: &ScanResult, home: Option<&Path>) -> Option<std::path::PathBuf> {
+    let is_top = |p: &Path| p.parent().is_none() || Some(p) == home;
+    // A versioned home (dotfiles) is no project: back to the item's own dir
+    let project = match &item.git_root {
+        Some(root) if !is_top(root) => root.clone(),
+        _ => item.path.parent()?.to_path_buf(),
+    };
+    (!is_top(&project)).then_some(project)
+}
+
+/// Processes whose working directory is inside one of `projects`, one per
+/// process with its ports, by first port
+pub fn servers_in(ports: &[PortInfo], projects: &[std::path::PathBuf]) -> Vec<RunningServer> {
+    let mut by_pid: std::collections::BTreeMap<u32, RunningServer> = Default::default();
+    for port in ports {
+        let Some(cwd) = &port.details.cwd else {
+            continue;
+        };
+        if !projects.iter().any(|p| cwd.starts_with(p)) {
+            continue;
+        }
+        by_pid
+            .entry(port.pid)
+            .or_insert_with(|| RunningServer {
+                process: port.process_name.clone(),
+                ports: vec![],
+                cwd: cwd.clone(),
+            })
+            .ports
+            .push(port.port);
+    }
+    let mut servers: Vec<RunningServer> = by_pid.into_values().collect();
+    for server in &mut servers {
+        server.ports.sort_unstable();
+        server.ports.dedup();
+    }
+    servers.sort_by_key(|s| s.ports.first().copied());
+    servers
+}
+
 /// A line of the Types panel: all shown items (`name` None) or one type
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypeRow {
@@ -218,6 +278,9 @@ pub struct PruneState {
     pub min_size: u64,
     /// Show the items under `min_size` too (toggled with `a`)
     pub show_small: bool,
+    /// Dev servers running in the projects of the selection, checked when
+    /// the delete confirmation opens
+    pub server_check: Option<ServerCheck>,
     /// Free space on the disk holding the scan root (None when unknown)
     pub disk_free: Option<u64>,
 }
@@ -270,6 +333,7 @@ impl PruneState {
             scan_params: None,
             min_size: 0,
             show_small: false,
+            server_check: None,
             disk_free: None,
         }
     }
@@ -767,6 +831,50 @@ impl PruneState {
             .enumerate()
             .filter(|&(i, &selected)| selected && !visible.contains(&i))
             .count()
+    }
+
+    /// Look for dev servers running in the selection's projects (all listening
+    /// ports, not only the dev range), in the background
+    pub fn start_server_check(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || crate::ports::scan_ports(tx, None));
+        self.server_check = Some(ServerCheck::Running { rx, found: vec![] });
+    }
+
+    /// Collect the port scan; once over, keep the servers in the selection's projects
+    pub fn poll_server_check(&mut self) {
+        let Some(ServerCheck::Running { rx, found }) = self.server_check.as_mut() else {
+            return;
+        };
+        let over = loop {
+            match rx.try_recv() {
+                Ok(PortScanMessage::Found(info)) => found.push(info),
+                Ok(PortScanMessage::Error(err)) => break Some(Err(err)),
+                Ok(PortScanMessage::Complete) | Err(mpsc::TryRecvError::Disconnected) => {
+                    break Some(Ok(std::mem::take(found)));
+                }
+                Err(mpsc::TryRecvError::Empty) => break None,
+            }
+        };
+        self.server_check = match over {
+            None => return,
+            Some(Err(err)) => Some(ServerCheck::Failed(err)),
+            Some(Ok(ports)) => {
+                // lsof gives resolved cwds, $HOME may go through a symlink
+                let home = dirs::home_dir().map(|h| h.canonicalize().unwrap_or(h));
+                let projects: Vec<std::path::PathBuf> = self
+                    .selected_items()
+                    .into_iter()
+                    .filter_map(|item| item_project_dir(item, home.as_deref()))
+                    .collect();
+                Some(ServerCheck::Done(servers_in(&ports, &projects)))
+            }
+        };
+    }
+
+    /// False while the server check is still running
+    pub fn server_check_done(&self) -> bool {
+        !matches!(self.server_check, Some(ServerCheck::Running { .. }))
     }
 
     /// Show or hide the items under `min_size`
@@ -1885,6 +1993,125 @@ mod tests {
         app.prune.filter_text = "/b/".into();
         app.prune.apply_filter();
         assert_eq!(app.prune.hidden_selected_count(), 1);
+    }
+
+    fn listening(pid: u32, port: u16, process: &str, cwd: &str) -> crate::ports::PortInfo {
+        crate::ports::PortInfo {
+            port,
+            protocol: crate::ports::Protocol::Tcp,
+            pid,
+            process_name: process.into(),
+            command: String::new(),
+            user: "me".into(),
+            state: "LISTEN".into(),
+            connections: 0,
+            details: crate::ports::ProcessDetails {
+                cwd: Some(PathBuf::from(cwd)),
+                ..Default::default()
+            },
+        }
+    }
+
+    #[test]
+    fn test_item_project_dir() {
+        let home = PathBuf::from("/home/me");
+        let mut item = make_result("node_modules", "/p/foo/apps/web/node_modules", 1);
+        assert_eq!(
+            item_project_dir(&item, Some(&home)),
+            Some(PathBuf::from("/p/foo/apps/web"))
+        );
+        item.git_root = Some(PathBuf::from("/p/foo"));
+        assert_eq!(
+            item_project_dir(&item, Some(&home)),
+            Some(PathBuf::from("/p/foo"))
+        );
+        // A project at home or at the root would match every process under it
+        let stray = make_result("node_modules", "/home/me/node_modules", 1);
+        assert_eq!(item_project_dir(&stray, Some(&home)), None);
+        let at_root = make_result("node_modules", "/node_modules", 1);
+        assert_eq!(item_project_dir(&at_root, Some(&home)), None);
+        // A versioned home is no project: back to the item's own dir
+        let mut in_dotfiles = make_result("node_modules", "/home/me/proj/node_modules", 1);
+        in_dotfiles.git_root = Some(home.clone());
+        assert_eq!(
+            item_project_dir(&in_dotfiles, Some(&home)),
+            Some(PathBuf::from("/home/me/proj"))
+        );
+    }
+
+    #[test]
+    fn test_servers_in_projects() {
+        let ports = vec![
+            listening(1, 3001, "node", "/p/foo"),
+            listening(1, 3000, "node", "/p/foo"),
+            listening(2, 5173, "vite", "/p/bar/apps/web"),
+            listening(3, 8080, "java", "/q"),
+            // Same prefix, other dir: no match
+            listening(4, 9000, "node", "/p/foobar"),
+        ];
+        let projects = vec![PathBuf::from("/p/foo"), PathBuf::from("/p/bar")];
+        assert_eq!(
+            servers_in(&ports, &projects),
+            vec![
+                RunningServer {
+                    process: "node".into(),
+                    ports: vec![3000, 3001],
+                    cwd: PathBuf::from("/p/foo"),
+                },
+                RunningServer {
+                    process: "vite".into(),
+                    ports: vec![5173],
+                    cwd: PathBuf::from("/p/bar/apps/web"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn test_poll_server_check_matches_selected_items() {
+        let mut item = make_result("node_modules", "/p/foo/node_modules", 1);
+        item.git_root = Some(PathBuf::from("/p/foo"));
+        let mut app = make_test_app(vec![item, make_result("dist", "/p/other/dist", 1)]);
+        app.prune.selected = vec![true, false];
+        let (tx, rx) = mpsc::channel();
+        app.prune.server_check = Some(ServerCheck::Running { rx, found: vec![] });
+        assert!(!app.prune.server_check_done());
+        tx.send(PortScanMessage::Found(listening(
+            7,
+            3000,
+            "node",
+            "/p/foo/web",
+        )))
+        .unwrap();
+        tx.send(PortScanMessage::Found(listening(
+            8, 4000, "node", "/p/other",
+        )))
+        .unwrap();
+        tx.send(PortScanMessage::Complete).unwrap();
+        app.prune.poll_server_check();
+        assert!(app.prune.server_check_done());
+        match &app.prune.server_check {
+            Some(ServerCheck::Done(servers)) => {
+                assert_eq!(servers.len(), 1);
+                assert_eq!(servers[0].ports, vec![3000]);
+            }
+            _ => panic!("check not done"),
+        }
+    }
+
+    #[test]
+    fn test_poll_server_check_reports_scan_error() {
+        let mut app = make_test_app(vec![make_result("dist", "/p/x/dist", 1)]);
+        let (tx, rx) = mpsc::channel();
+        app.prune.server_check = Some(ServerCheck::Running { rx, found: vec![] });
+        tx.send(PortScanMessage::Error("lsof failed".into()))
+            .unwrap();
+        app.prune.poll_server_check();
+        assert!(matches!(
+            app.prune.server_check,
+            Some(ServerCheck::Failed(_))
+        ));
+        assert!(app.prune.server_check_done());
     }
 
     #[test]
