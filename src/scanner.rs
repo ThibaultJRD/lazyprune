@@ -1071,15 +1071,54 @@ mod tests {
             ("next-app", "next.config.mjs", ".next"),
             ("nuxt-app", "nuxt.config.js", ".nuxt"),
             ("kts-app", "build.gradle.kts", "build"),
+            ("maven-app", "pom.xml", "target"),
+            ("rust-app", "Cargo.toml", "target"),
+            ("dotnet-app", "App.csproj", "bin"),
+            ("tf-infra", "main.tf", ".terraform"),
+            (
+                "unity-game",
+                "ProjectSettings/ProjectVersion.txt",
+                "Library",
+            ),
+            ("flutter-app", "pubspec.yaml", "build"),
+            ("cmake-app", "build/CMakeCache.txt", "build"),
+            ("clion-app", "CMakeLists.txt", "cmake-build-debug"),
+            // A `build` next to CMakeLists.txt that CMake never configured: sources
+            ("cmake-src", "CMakeLists.txt", "build"),
+            ("expo-app", "app.json", ".expo"),
+            // A home-like dir with a package.json: its .expo is Expo's global state
+            ("js-home", "package.json", ".expo"),
+            ("php-app", "composer.json", "vendor"),
+            ("go-app", "go.mod", "vendor"),
+            ("rails-app", "Gemfile", "vendor/bundle"),
+            ("py-app", "pyproject.toml", ".venv"),
+            ("py-lint", "setup.py", ".mypy_cache"),
+            ("swift-pkg", "Package.swift", ".build"),
+            ("ex-app", "mix.exs", "_build"),
+            ("hs-app", "app.cabal", "dist-newstyle"),
+            ("zig-app", "build.zig", ".zig-cache"),
+            ("ng-app", "angular.json", ".angular/cache"),
+            ("godot-game", "project.godot", ".godot"),
+            ("rn-app/android/app", "build.gradle", ".cxx"),
         ];
         for (project, indicator, target_dir) in layouts {
             fs::create_dir_all(root.join(project).join(target_dir)).unwrap();
-            fs::write(root.join(project).join(indicator), "").unwrap();
+            let indicator = root.join(project).join(indicator);
+            fs::create_dir_all(indicator.parent().unwrap()).unwrap();
+            fs::write(indicator, "").unwrap();
         }
 
-        let targets = crate::config::Config::load(None).unwrap().targets;
+        // Default skip list too: it holds "Library", which must not hide Unity's
+        let config = crate::config::Config::load(None).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
-        scan(root.to_path_buf(), targets, vec![], false, false, tx);
+        scan(
+            root.to_path_buf(),
+            config.targets,
+            config.skip,
+            false,
+            false,
+            tx,
+        );
 
         let mut found: Vec<(String, String)> = collect_scan_results(rx)
             .into_iter()
@@ -1089,12 +1128,34 @@ mod tests {
             })
             .collect();
         found.sort();
-        let expected = [
+        let mut expected = vec![
             ("kts-app/build", "Gradle cache"),
             ("next-app/.next", "Next.js build"),
             ("nuxt-app/.nuxt", "Nuxt build"),
             ("yarn-app/.yarn/cache", "Yarn cache"),
+            ("maven-app/target", "Maven target"),
+            ("rust-app/target", "Rust target"),
+            ("dotnet-app/bin", ".NET build"),
+            ("tf-infra/.terraform", "Terraform cache"),
+            ("unity-game/Library", "Unity Library"),
+            ("flutter-app/build", "Flutter build"),
+            ("cmake-app/build", "CMake build"),
+            ("clion-app/cmake-build-debug", "CMake build"),
+            ("expo-app/.expo", "Expo cache"),
+            ("php-app/vendor", "Composer vendor"),
+            ("go-app/vendor", "Go vendor"),
+            ("rails-app/vendor/bundle", "Bundler vendor"),
+            ("py-app/.venv", "Python venv"),
+            ("py-lint/.mypy_cache", "Python tool caches"),
+            ("swift-pkg/.build", "SwiftPM build"),
+            ("ex-app/_build", "Elixir build"),
+            ("hs-app/dist-newstyle", "Cabal build"),
+            ("zig-app/.zig-cache", "Zig build"),
+            ("ng-app/.angular/cache", "Angular cache"),
+            ("godot-game/.godot", "Godot cache"),
+            ("rn-app/android/app/.cxx", "Gradle cache"),
         ];
+        expected.sort();
         let expected: Vec<(String, String)> = expected
             .iter()
             .map(|(p, n)| (p.to_string(), n.to_string()))

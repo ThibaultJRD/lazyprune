@@ -42,7 +42,7 @@ indicator = "Podfile"
 
 [[targets]]
 name = "Gradle cache"
-dirs = [".gradle", "build"]
+dirs = [".gradle", "build", ".cxx", ".externalNativeBuild"]
 indicator = ["build.gradle", "build.gradle.kts"]
 
 [[targets]]
@@ -63,7 +63,7 @@ indicator = ["next.config.js", "next.config.mjs", "next.config.ts"]
 
 [[targets]]
 name = "Nuxt build"
-dirs = [".nuxt"]
+dirs = [".nuxt", ".output"]
 indicator = ["nuxt.config.ts", "nuxt.config.js"]
 
 [[targets]]
@@ -75,6 +75,160 @@ indicator = "Cargo.toml"
 name = "dist"
 dirs = ["dist"]
 indicator = "package.json"
+
+# --- JavaScript / TypeScript ---
+
+[[targets]]
+name = "Turborepo cache"
+dirs = [".turbo"]
+indicator = "package.json"
+
+[[targets]]
+name = "Parcel cache"
+dirs = [".parcel-cache"]
+indicator = "package.json"
+
+[[targets]]
+name = "SvelteKit build"
+dirs = [".svelte-kit"]
+indicator = "package.json"
+
+[[targets]]
+name = "Expo cache"
+dirs = [".expo"]
+# Not package.json: ~/.expo (Expo CLI's global state and login) sits next to
+# a stray ~/package.json
+indicator = ["app.json", "app.config.js", "app.config.ts"]
+
+[[targets]]
+name = "Docusaurus build"
+dirs = [".docusaurus"]
+indicator = "package.json"
+
+[[targets]]
+name = "Storybook build"
+dirs = ["storybook-static"]
+indicator = "package.json"
+
+[[targets]]
+name = "JS coverage"
+dirs = ["coverage"]
+indicator = "package.json"
+
+[[targets]]
+name = "Angular cache"
+dirs = [".angular/cache"]
+indicator = "angular.json"
+
+[[targets]]
+name = "Nx cache"
+dirs = [".nx/cache"]
+indicator = "nx.json"
+
+# --- Python ---
+
+[[targets]]
+name = "Python venv"
+dirs = [".venv", "venv"]
+indicator = ["pyproject.toml", "requirements.txt", "setup.py", "Pipfile"]
+
+[[targets]]
+name = "tox / nox"
+dirs = [".tox", ".nox"]
+indicator = ["tox.ini", "noxfile.py", "pyproject.toml"]
+
+[[targets]]
+name = "Python tool caches"
+dirs = [".mypy_cache", ".pytest_cache", ".ruff_cache"]
+
+# --- JVM, Flutter, Swift ---
+
+[[targets]]
+name = "Maven target"
+dirs = ["target"]
+indicator = "pom.xml"
+
+[[targets]]
+name = "Flutter build"
+dirs = [".dart_tool", "build"]
+indicator = "pubspec.yaml"
+
+[[targets]]
+name = "SwiftPM build"
+dirs = [".build"]
+indicator = "Package.swift"
+
+# --- Elixir, Haskell, Zig, .NET ---
+
+[[targets]]
+name = "Elixir build"
+dirs = ["_build", "deps"]
+indicator = "mix.exs"
+
+[[targets]]
+name = "Stack build"
+dirs = [".stack-work"]
+indicator = "stack.yaml"
+
+[[targets]]
+name = "Cabal build"
+dirs = ["dist-newstyle"]
+indicator = ["cabal.project", "*.cabal"]
+
+[[targets]]
+name = "Zig build"
+dirs = [".zig-cache", "zig-cache", "zig-out"]
+indicator = "build.zig"
+
+[[targets]]
+name = ".NET build"
+dirs = ["bin", "obj"]
+indicator = ["*.csproj", "*.fsproj", "*.vbproj"]
+
+# --- PHP, Ruby, Go (committed vendor dirs are left out: git tracks them) ---
+
+[[targets]]
+name = "Composer vendor"
+dirs = ["vendor"]
+indicator = "composer.json"
+
+[[targets]]
+name = "Bundler vendor"
+dirs = ["vendor/bundle"]
+indicator = "Gemfile"
+
+[[targets]]
+name = "Go vendor"
+dirs = ["vendor"]
+indicator = "go.mod"
+
+# --- C/C++, Terraform, game engines ---
+
+[[targets]]
+name = "CMake build"
+# Only a `build` CMake configured: next to CMakeLists.txt it may hold sources
+dirs = ["build"]
+indicator = "build/CMakeCache.txt"
+
+[[targets]]
+name = "CMake build"
+dirs = ["cmake-build-debug", "cmake-build-release"]
+indicator = "CMakeLists.txt"
+
+[[targets]]
+name = "Terraform cache"
+dirs = [".terraform"]
+indicator = "*.tf"
+
+[[targets]]
+name = "Unity Library"
+dirs = ["Library"]
+indicator = "ProjectSettings/ProjectVersion.txt"
+
+[[targets]]
+name = "Godot cache"
+dirs = [".godot"]
+indicator = "project.godot"
 
 # --- Global caches (re-downloaded or rebuilt on demand) ---
 # Mac and Linux locations side by side
@@ -106,6 +260,119 @@ paths = ["~/Library/Caches/CocoaPods"]
 [[targets]]
 name = "Xcode DerivedData"
 paths = ["~/Library/Developer/Xcode/DerivedData"]
+
+[[targets]]
+name = "pip cache"
+paths = ["~/Library/Caches/pip", "~/.cache/pip"]
+
+[[targets]]
+name = "uv cache"
+paths = ["~/.cache/uv"]
+
+[[targets]]
+name = "Poetry cache"
+paths = ["~/Library/Caches/pypoetry", "~/.cache/pypoetry"]
+
+[[targets]]
+name = "pre-commit cache"
+paths = ["~/.cache/pre-commit"]
+
+[[targets]]
+name = "Conda packages"
+paths = ["~/miniconda3/pkgs", "~/anaconda3/pkgs", "~/miniforge3/pkgs"]
+
+[[targets]]
+name = "Gradle global cache"
+paths = ["~/.gradle/caches", "~/.gradle/wrapper/dists"]
+
+[[targets]]
+name = "Maven repository"
+paths = ["~/.m2/repository"]
+
+[[targets]]
+name = "Go modules"
+paths = ["~/go/pkg/mod"]
+
+[[targets]]
+name = "Go build cache"
+paths = ["~/Library/Caches/go-build", "~/.cache/go-build"]
+
+[[targets]]
+name = "Composer cache"
+paths = ["~/Library/Caches/composer", "~/.cache/composer", "~/.composer/cache"]
+
+[[targets]]
+name = "NuGet packages"
+paths = ["~/.nuget/packages"]
+
+[[targets]]
+name = "Deno cache"
+# Not the whole DENO_DIR: location_data holds Deno KV and localStorage data
+paths = [
+    "~/Library/Caches/deno/deps",
+    "~/Library/Caches/deno/remote",
+    "~/Library/Caches/deno/gen",
+    "~/Library/Caches/deno/npm",
+    "~/.cache/deno/deps",
+    "~/.cache/deno/remote",
+    "~/.cache/deno/gen",
+    "~/.cache/deno/npm",
+]
+
+[[targets]]
+name = "pub cache"
+# Not ~/.pub-cache/bin nor global_packages: tools installed with `pub global activate`
+paths = ["~/.pub-cache/hosted", "~/.pub-cache/git"]
+
+[[targets]]
+name = "Playwright browsers"
+paths = ["~/Library/Caches/ms-playwright", "~/.cache/ms-playwright"]
+
+[[targets]]
+name = "Cypress binary"
+paths = ["~/Library/Caches/Cypress", "~/.cache/Cypress"]
+
+[[targets]]
+name = "Puppeteer browsers"
+paths = ["~/.cache/puppeteer"]
+
+[[targets]]
+name = "Electron cache"
+paths = ["~/Library/Caches/electron", "~/.cache/electron"]
+
+[[targets]]
+name = "node-gyp headers"
+paths = ["~/Library/Caches/node-gyp", "~/.cache/node-gyp"]
+
+[[targets]]
+name = "SwiftPM cache"
+paths = ["~/Library/Caches/org.swift.swiftpm"]
+
+[[targets]]
+name = "Carthage cache"
+paths = ["~/Library/Caches/org.carthage.CarthageKit"]
+
+[[targets]]
+name = "Xcode DeviceSupport"
+paths = [
+    "~/Library/Developer/Xcode/iOS DeviceSupport",
+    "~/Library/Developer/Xcode/watchOS DeviceSupport",
+    "~/Library/Developer/Xcode/tvOS DeviceSupport",
+    "~/Library/Developer/Xcode/visionOS DeviceSupport",
+]
+
+[[targets]]
+name = "Simulator caches"
+paths = ["~/Library/Developer/CoreSimulator/Caches"]
+
+[[targets]]
+name = "ccache"
+# Not the legacy ~/.ccache: it may also hold ccache.conf
+paths = ["~/Library/Caches/ccache", "~/.cache/ccache"]
+
+[[targets]]
+name = "sccache"
+paths = ["~/Library/Caches/Mozilla.sccache", "~/.cache/sccache"]
 
 # --- Ports mode ---
 [ports]

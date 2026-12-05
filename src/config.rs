@@ -245,6 +245,28 @@ mod tests {
     }
 
     #[test]
+    fn test_default_fixed_paths_spare_user_data() {
+        // Data a default cache must never hold: deleting the cache would lose it
+        let home = dirs::home_dir().unwrap();
+        let user_data = [
+            "Library/Caches/deno/location_data", // Deno KV and localStorage
+            ".cache/deno/location_data",
+            ".ccache/ccache.conf", // ccache settings in the legacy dir
+            ".pub-cache/bin",      // tools from `pub global activate`
+        ];
+        let config = Config::load(None).unwrap();
+        for path in config.targets.iter().flat_map(|t| t.fixed_paths()) {
+            for data in user_data {
+                assert!(
+                    !home.join(data).starts_with(&path),
+                    "{} would delete {data}",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn test_default_fixed_paths_stay_inside_home() {
         // Deleting a default cache must never reach the home dir itself or outside it
         let home = dirs::home_dir().unwrap();

@@ -129,9 +129,20 @@ New default targets from later versions don't reach a config file that lists its
 
 A target needs `dirs`, `paths`, or both.
 
-Default targets: `node_modules`, `Pods`, `.gradle`/`build`, `.pnpm-store`, `.yarn/cache`, `.next`, `.nuxt`, `target` (Rust), `dist`.
+Default targets, in projects (most confirmed by a project file, e.g. `package.json`, `Cargo.toml`, `*.csproj`):
+- **JavaScript / TypeScript**: `node_modules`, `.yarn/cache`, `.pnpm-store`, `dist`, `coverage`, `.next`, `.nuxt`/`.output`, `.svelte-kit`, `.angular/cache`, `.nx/cache`, `.turbo`, `.parcel-cache`, `.expo`, `.docusaurus`, `storybook-static`
+- **Python**: `.venv`/`venv`, `.tox`/`.nox`, `.mypy_cache`, `.pytest_cache`, `.ruff_cache`
+- **Mobile**: `Pods`, Gradle `.gradle`/`build`/`.cxx`/`.externalNativeBuild`, Flutter `.dart_tool`/`build`
+- **Compiled languages**: Rust `target`, Maven `target`, SwiftPM `.build`, .NET `bin`/`obj`, Go `vendor`, Elixir `_build`/`deps`, Haskell `.stack-work`/`dist-newstyle`, Zig `.zig-cache`/`zig-out`, CMake `build` (once configured)/`cmake-build-*`
+- **Others**: PHP `vendor`, Ruby `vendor/bundle`, Terraform `.terraform`, Unity `Library`, Godot `.godot`
 
-Default global caches (macOS and Linux locations): npm, pnpm store and cache, Yarn (classic and Berry), Bun, Cargo registry and git checkouts, Homebrew, CocoaPods, Xcode DerivedData. All of them are re-downloaded or rebuilt on demand.
+Default global caches (macOS and Linux locations):
+- **JavaScript**: npm, pnpm store and cache, Yarn (classic and Berry), Bun, Deno, node-gyp, Electron, Playwright, Cypress, Puppeteer
+- **Python**: pip, uv, Poetry, pre-commit, Conda packages
+- **JVM / mobile**: Gradle, Maven, CocoaPods, Carthage, SwiftPM, Xcode DerivedData and DeviceSupport, Simulator caches, pub (Dart/Flutter)
+- **Others**: Cargo registry and git checkouts, Go modules and build cache, Composer, NuGet, Homebrew, ccache, sccache
+
+All of them are re-downloaded or rebuilt on demand (install, build, or the tool's own install command). AI models, simulators and IDE data are not.
 
 **Ports** config:
 - `dev_filter_enabled` -- only show ports in the configured ranges on startup
