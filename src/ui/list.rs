@@ -37,8 +37,50 @@ fn shorten_path(path: Option<&std::path::Path>) -> String {
     }
 }
 
+/// Why the list is empty once the scan is over, and what to press about it
+pub(crate) fn prune_empty_message(app: &App) -> Option<Vec<String>> {
+    let prune = &app.prune;
+    if !prune.scan_complete || !prune.rows.is_empty() {
+        return None;
+    }
+    if prune.items.is_empty() {
+        let root = prune
+            .scan_params
+            .as_ref()
+            .map_or_else(|| "here".to_string(), |p| super::tilde_path(&p.root));
+        return Some(vec![format!("Nothing to prune under {root}")]);
+    }
+    let mut lines = vec!["Nothing matches the filters".to_string()];
+    let small = prune.hidden_small_count();
+    if small > 0 {
+        lines.push(format!(
+            "a  show {small} items under {}",
+            format_size(prune.min_size)
+        ));
+    }
+    if !prune.filter_text.is_empty() {
+        lines.push("/  change the text filter".to_string());
+    }
+    if prune.type_filter.is_some() {
+        lines.push("h  pick another type".to_string());
+    }
+    Some(lines)
+}
+
 pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
     let selected_pos = app.prune.list_state.selected();
+    // Type names share one column, as wide as the widest shown (capped)
+    let type_width = app
+        .prune
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Item(i) => Some(app.prune.items[*i].target_name.chars().count()),
+            Row::Group => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .min(20);
 
     let items: Vec<ListItem> = app
         .prune
@@ -79,11 +121,8 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
 
             let marker = if is_selected { "● " } else { "  " };
             let size_str = format_size(item.size);
-            let dir_name = item
-                .path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("?");
+            // The type, not the dir name: build, vendor, target are shared by targets
+            let type_name = super::types::truncate_end(&item.target_name, type_width);
 
             let parent_path = shorten_path(item.path.parent());
 
@@ -120,7 +159,10 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
                     Style::default().fg(size_color).add_modifier(Modifier::BOLD),
                 ),
                 Span::raw("  "),
-                Span::styled(dir_name, Style::default().fg(Color::White)),
+                Span::styled(
+                    format!("{type_name:<type_width$}"),
+                    Style::default().fg(Color::White),
+                ),
                 Span::styled(
                     format!("  {:>4}", date_str),
                     Style::default().fg(age_color(item.last_modified)),
@@ -156,18 +198,22 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         Color::DarkGray
     };
 
-    let list = List::new(items)
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(title)
-                .border_style(Style::default().fg(border_color)),
-        )
-        .highlight_style(
-            Style::default()
-                .bg(Color::DarkGray)
-                .add_modifier(Modifier::BOLD),
-        );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(title)
+        .border_style(Style::default().fg(border_color));
+    if let Some(message) = prune_empty_message(app) {
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        super::render_empty_message(frame, inner, message);
+        return;
+    }
+
+    let list = List::new(items).block(block).highlight_style(
+        Style::default()
+            .bg(Color::DarkGray)
+            .add_modifier(Modifier::BOLD),
+    );
 
     frame.render_stateful_widget(list, area, &mut app.prune.list_state);
 }
@@ -198,6 +244,99 @@ mod tests {
 
     fn home() -> std::path::PathBuf {
         dirs::home_dir().unwrap()
+    }
+
+    use crate::app::App;
+    use crate::config::Config;
+    use crate::scanner::ScanResult;
+
+    fn result(path: &str, name: &str, size: u64) -> ScanResult {
+        ScanResult {
+            path: path.into(),
+            target_name: name.into(),
+            size,
+            shared_size: 0,
+            last_modified: Some(SystemTime::now() - Duration::from_secs(2 * 86400)),
+            file_count: 1,
+            git_root: None,
+        }
+    }
+
+    fn app_with(items: Vec<ScanResult>) -> App {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        let mut app = App::new(rx, Config::load(None).unwrap());
+        app.prune.selected = vec![false; items.len()];
+        app.prune.items = items;
+        app.prune.scan_complete = true;
+        app.prune.apply_filter();
+        app
+    }
+
+    /// The list panel alone, line by line
+    fn list_rows(app: &mut App) -> Vec<String> {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut terminal = Terminal::new(TestBackend::new(90, 8)).unwrap();
+        terminal.draw(|f| render(f, app, f.area())).unwrap();
+        let buf = terminal.backend().buffer();
+        (0..8)
+            .map(|y| (0..90).map(|x| buf[(x, y)].symbol()).collect())
+            .collect()
+    }
+
+    #[test]
+    fn test_rows_show_aligned_type_names() {
+        let mut app = app_with(vec![
+            result("/p/rust/target", "Rust target", 300),
+            result("/p/js/node_modules", "node_modules", 200),
+        ]);
+        let rows = list_rows(&mut app);
+        let rust = rows.iter().find(|r| r.contains("Rust target")).unwrap();
+        let js = rows.iter().find(|r| r.contains("node_modules")).unwrap();
+        assert!(
+            !rust.contains("  target"),
+            "type name, not dir name: {rust}"
+        );
+        assert_eq!(rust.find("2d"), js.find("2d"), "{rust}\n{js}");
+    }
+
+    #[test]
+    fn test_empty_message_when_nothing_found() {
+        let mut app = app_with(vec![]);
+        app.prune.scan_params = Some(crate::scanner::ScanParams {
+            root: home().join("x"),
+            targets: vec![],
+            skip: vec![],
+            include_hidden: false,
+            include_tracked: false,
+        });
+        assert_eq!(
+            prune_empty_message(&app),
+            Some(vec!["Nothing to prune under ~/x".to_string()])
+        );
+        app.prune.scan_complete = false;
+        assert_eq!(prune_empty_message(&app), None, "not while scanning");
+    }
+
+    #[test]
+    fn test_empty_message_lists_filter_hints() {
+        let mib = 1024 * 1024;
+        let mut app = app_with(vec![
+            result("/p/js/node_modules", "node_modules", 20 * mib),
+            result("/p/web/dist", "dist", 1024),
+        ]);
+        app.prune.min_size = 10 * mib;
+        app.prune.type_filter = Some("node_modules".into());
+        app.prune.filter_text = "zzz".into();
+        app.prune.apply_filter();
+        assert_eq!(
+            prune_empty_message(&app),
+            Some(vec![
+                "Nothing matches the filters".to_string(),
+                "a  show 1 items under 10.0 MB".to_string(),
+                "/  change the text filter".to_string(),
+                "h  pick another type".to_string(),
+            ])
+        );
     }
 
     #[test]

@@ -64,17 +64,19 @@ lazyprune --init-config              # Generate config at ~/.config/lazyprune/co
 | `Ctrl+a` | Select all (again: none) |
 | `/` | Filter |
 | `s` | Cycle sort |
-| `l/→/Enter` | Open details panel |
-| `h/←/Esc` | Back to list |
+| `h/l` `←/→` | Move between panels (Types/Filters, list, details) |
+| `Enter` | Open details panel |
+| `Esc` | Back to list |
 | `?` | Help |
 | `q` / `Ctrl+c` | Quit |
 
 ### Prune mode
 
+The left column shows the scan status and every target type with its count and size. In the **Types** panel (`h` from the list), `j/k` filters the list by type as you move (`All` clears it) and `Space` selects every shown item of that type: `h`, `j` to `node_modules`, `Space`, `d`. Keys acting on the whole view or the selection (`s`, `a`, `p`, `r`, `/`, `d`, `Ctrl+a`, `v`) work from the Types panel too.
+
 | Key | Action |
 |-----|--------|
 | `d` | Delete selected directories |
-| `t` | Filter by target type |
 | `p` | Toggle project grouping |
 | `r` | Rescan |
 | `a` | Show/hide items under `min_size` |
@@ -83,10 +85,11 @@ lazyprune --init-config              # Generate config at ~/.config/lazyprune/co
 
 ### Ports mode
 
+The **Filters** panel (`h` from the list) picks the protocol as you move (`j/k`: All, TCP, UDP); `Space` selects every shown port of that protocol, or toggles the dev port filter on its last line. `s`, `a`, `r`, `/`, `d`, `Ctrl+a`, `v` work from it too.
+
 | Key | Action |
 |-----|--------|
 | `d` | Kill selected ports |
-| `t` | Filter by protocol (TCP/UDP) |
 | `a` | Toggle dev port filter |
 | `r` | Refresh port list |
 | `o` | Open in browser |

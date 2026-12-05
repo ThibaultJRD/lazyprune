@@ -262,10 +262,6 @@ fn handle_key(app: &mut App, key: KeyEvent) {
             Tool::Prune => handle_prune_filter_key(app, key.code),
             Tool::Ports => handle_ports_filter_key(app, key.code),
         },
-        AppMode::SubFilter => match app.active_tool {
-            Tool::Prune => handle_type_filter_key(app, key.code),
-            Tool::Ports => handle_protocol_filter_key(app, key.code),
-        },
         AppMode::Confirm => handle_confirm_key(app, key.code),
         AppMode::Help => handle_help_key(app, key.code),
         AppMode::Errors => handle_errors_key(app, key.code),
@@ -281,12 +277,22 @@ fn handle_normal_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('1') => switch_tool(app, Tool::Prune),
         KeyCode::Char('2') => switch_tool(app, Tool::Ports),
         KeyCode::Char('q') => app.exit = true,
-        KeyCode::Char('h') | KeyCode::Left | KeyCode::Esc if app.focus == FocusPanel::Details => {
+        KeyCode::Char('?') => app.mode = AppMode::Help,
+        // Esc only closes things: quitting by accident is too easy otherwise
+        KeyCode::Esc => app.focus = FocusPanel::List,
+        // Panels, left to right: Side (Types/Filters), List, Details
+        KeyCode::Char('h') | KeyCode::Left if app.focus == FocusPanel::Details => {
             app.focus = FocusPanel::List;
         }
-        // Esc only closes things: quitting by accident is too easy otherwise
-        KeyCode::Esc => {}
+        KeyCode::Char('h') | KeyCode::Left if app.focus == FocusPanel::List => {
+            app.focus = FocusPanel::Side;
+        }
+        KeyCode::Char('l') | KeyCode::Right if app.focus == FocusPanel::Side => {
+            app.focus = FocusPanel::List;
+        }
         _ => match (app.active_tool, app.focus) {
+            (Tool::Prune, FocusPanel::Side) => handle_prune_types_key(app, key),
+            (Tool::Ports, FocusPanel::Side) => handle_ports_filters_key(app, key),
             (Tool::Prune, FocusPanel::List) => handle_prune_list_key(app, key),
             (Tool::Prune, FocusPanel::Details) => handle_prune_details_key(app, key.code),
             (Tool::Ports, FocusPanel::List) => handle_ports_list_key(app, key),
@@ -362,6 +368,27 @@ fn handle_errors_key(app: &mut App, code: KeyCode) {
 
 // ── Prune key handlers ──────────────────────────────────────────────────────
 
+/// Keys acting on the whole Prune view or on the selection: the same in the
+/// list and in the Types panel. False when `key` isn't one of them.
+fn handle_prune_view_key(app: &mut App, key: KeyEvent) -> bool {
+    match key.code {
+        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            app.prune.toggle_select_all()
+        }
+        KeyCode::Char('v') => app.prune.invert_selection(),
+        KeyCode::Char('s') => app.prune.cycle_sort(),
+        KeyCode::Char('p') => app.prune.toggle_project_grouping(),
+        KeyCode::Char('r') => {
+            app.prune.rescan();
+        }
+        KeyCode::Char('a') => app.prune.toggle_show_small(),
+        KeyCode::Char('/') => app.mode = AppMode::Filter,
+        KeyCode::Char('d') if app.prune.selected_count() > 0 => app.mode = AppMode::Confirm,
+        _ => return false,
+    }
+    true
+}
+
 fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
     match key.code {
         KeyCode::Char('j') | KeyCode::Down => app.prune.next(),
@@ -369,24 +396,7 @@ fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('g') | KeyCode::Home => app.prune.go_top(),
         KeyCode::Char('G') | KeyCode::End => app.prune.go_bottom(),
         KeyCode::Char(' ') => app.prune.toggle_selection(),
-        KeyCode::Char('v') => app.prune.invert_selection(),
-        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            app.prune.toggle_select_all()
-        }
-        KeyCode::Char('s') => app.prune.cycle_sort(),
-        KeyCode::Char('p') => app.prune.toggle_project_grouping(),
-        KeyCode::Char('r') => {
-            app.prune.rescan();
-        }
         KeyCode::Char('o') => open_prune_current(app),
-        KeyCode::Char('a') => app.prune.toggle_show_small(),
-        KeyCode::Char('/') => app.mode = AppMode::Filter,
-        KeyCode::Char('t') if !app.prune.available_types.is_empty() => {
-            app.prune.type_filter_cursor = 0;
-            app.mode = AppMode::SubFilter;
-        }
-        KeyCode::Char('d') if app.prune.selected_count() > 0 => app.mode = AppMode::Confirm,
-        KeyCode::Char('?') => app.mode = AppMode::Help,
         KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter => {
             if app.prune.current_item().is_some() {
                 app.focus = FocusPanel::Details;
@@ -396,7 +406,9 @@ fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
                 app.prune.request_group_tree_scan();
             }
         }
-        _ => {}
+        _ => {
+            handle_prune_view_key(app, key);
+        }
     }
 }
 
@@ -409,6 +421,23 @@ fn handle_prune_details_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('y') => app.prune.copy_path_to_clipboard(),
         KeyCode::Char('o') => open_prune_current(app),
         _ => {}
+    }
+}
+
+/// Types panel: moving to a type filters the list at once
+fn handle_prune_types_key(app: &mut App, key: KeyEvent) {
+    let cursor = app.prune.type_cursor();
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => app.prune.select_type_row(cursor + 1),
+        KeyCode::Char('k') | KeyCode::Up => app.prune.select_type_row(cursor.saturating_sub(1)),
+        KeyCode::Char('g') | KeyCode::Home => app.prune.select_type_row(0),
+        // Clamped to the last row
+        KeyCode::Char('G') | KeyCode::End => app.prune.select_type_row(usize::MAX),
+        // The list shows only this type: select or deselect all of it
+        KeyCode::Char(' ') => app.prune.toggle_select_all(),
+        _ => {
+            handle_prune_view_key(app, key);
+        }
     }
 }
 
@@ -432,30 +461,28 @@ fn handle_prune_filter_key(app: &mut App, code: KeyCode) {
     }
 }
 
-fn handle_type_filter_key(app: &mut App, code: KeyCode) {
-    match code {
-        KeyCode::Esc | KeyCode::Char('t') => app.mode = AppMode::Normal,
-        KeyCode::Char('j') | KeyCode::Down if !app.prune.available_types.is_empty() => {
-            let max = app.prune.available_types.len();
-            app.prune.type_filter_cursor = (app.prune.type_filter_cursor + 1).min(max);
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            app.prune.type_filter_cursor = app.prune.type_filter_cursor.saturating_sub(1);
-        }
-        KeyCode::Enter => {
-            // Cursor 0 is "All", then one entry per type
-            app.prune.type_filter = match app.prune.type_filter_cursor {
-                0 => None,
-                n => app.prune.available_types.get(n - 1).cloned(),
-            };
-            app.prune.apply_filter();
-            app.mode = AppMode::Normal;
-        }
-        _ => {}
-    }
-}
-
 // ── Ports key handlers ──────────────────────────────────────────────────────
+
+/// Keys acting on the whole Ports view or on the selection: the same in the
+/// list and in the Filters panel. False when `key` isn't one of them.
+fn handle_ports_view_key(app: &mut App, key: KeyEvent) -> bool {
+    let Some(ports) = app.ports.as_mut() else {
+        return false;
+    };
+    match key.code {
+        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            ports.toggle_select_all()
+        }
+        KeyCode::Char('v') => ports.invert_selection(),
+        KeyCode::Char('s') => ports.cycle_sort(),
+        KeyCode::Char('a') => ports.toggle_dev_filter(),
+        KeyCode::Char('r') => ports.rescan(),
+        KeyCode::Char('/') => app.mode = AppMode::Filter,
+        KeyCode::Char('d') if ports.selected_count() > 0 => app.mode = AppMode::Confirm,
+        _ => return false,
+    }
+    true
+}
 
 fn handle_ports_list_key(app: &mut App, key: KeyEvent) {
     let Some(ports) = app.ports.as_mut() else {
@@ -470,28 +497,37 @@ fn handle_ports_list_key(app: &mut App, key: KeyEvent) {
             let pos = ports.list_state.selected().unwrap_or(0);
             ports.toggle_selection(pos);
         }
-        KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-            ports.toggle_select_all()
-        }
-        KeyCode::Char('v') => ports.invert_selection(),
-        KeyCode::Char('s') => ports.cycle_sort(),
-        KeyCode::Char('a') => {
-            ports.dev_filter_active = !ports.dev_filter_active;
-            ports.rescan();
-        }
-        KeyCode::Char('r') => ports.rescan(),
         KeyCode::Char('o') => open_ports_current(app),
-        KeyCode::Char('/') => app.mode = AppMode::Filter,
-        KeyCode::Char('t') => {
-            ports.protocol_filter_cursor = 0;
-            app.mode = AppMode::SubFilter;
-        }
-        KeyCode::Char('d') if ports.selected_count() > 0 => app.mode = AppMode::Confirm,
         KeyCode::Char('l') | KeyCode::Right | KeyCode::Enter if ports.current_item().is_some() => {
             app.focus = FocusPanel::Details;
         }
-        KeyCode::Char('?') => app.mode = AppMode::Help,
-        _ => {}
+        _ => {
+            handle_ports_view_key(app, key);
+        }
+    }
+}
+
+/// Filters panel: moving to a protocol filters the list at once; the dev
+/// ports line toggles with Space or Enter
+fn handle_ports_filters_key(app: &mut App, key: KeyEvent) {
+    let Some(ports) = app.ports.as_mut() else {
+        return;
+    };
+    let cursor = ports.filters_cursor;
+    let on_dev_line = cursor == ports::PortsState::FILTERS_DEV_LINE;
+    match key.code {
+        KeyCode::Char('j') | KeyCode::Down => ports.move_filters_cursor(cursor + 1),
+        KeyCode::Char('k') | KeyCode::Up => ports.move_filters_cursor(cursor.saturating_sub(1)),
+        KeyCode::Char('g') | KeyCode::Home => ports.move_filters_cursor(0),
+        KeyCode::Char('G') | KeyCode::End => {
+            ports.move_filters_cursor(ports::PortsState::FILTERS_DEV_LINE)
+        }
+        KeyCode::Char(' ') | KeyCode::Enter if on_dev_line => ports.toggle_dev_filter(),
+        // The list shows only this protocol: select or deselect all of it
+        KeyCode::Char(' ') => ports.toggle_select_all(),
+        _ => {
+            handle_ports_view_key(app, key);
+        }
     }
 }
 
@@ -513,32 +549,6 @@ fn handle_ports_filter_key(app: &mut App, code: KeyCode) {
         KeyCode::Char(c) => {
             ports.filter_text.push(c);
             ports.apply_filter();
-        }
-        _ => {}
-    }
-}
-
-fn handle_protocol_filter_key(app: &mut App, code: KeyCode) {
-    let Some(ports) = app.ports.as_mut() else {
-        return;
-    };
-    match code {
-        KeyCode::Esc | KeyCode::Char('t') => app.mode = AppMode::Normal,
-        KeyCode::Char('j') | KeyCode::Down => {
-            ports.protocol_filter_cursor = (ports.protocol_filter_cursor + 1).min(2);
-        }
-        KeyCode::Char('k') | KeyCode::Up => {
-            ports.protocol_filter_cursor = ports.protocol_filter_cursor.saturating_sub(1);
-        }
-        KeyCode::Enter => {
-            // Same order as the popup: All, TCP, UDP
-            ports.protocol_filter = match ports.protocol_filter_cursor {
-                1 => Some(ports::Protocol::Tcp),
-                2 => Some(ports::Protocol::Udp),
-                _ => None,
-            };
-            ports.apply_filter();
-            app.mode = AppMode::Normal;
         }
         _ => {}
     }
@@ -735,7 +745,7 @@ mod tests {
     #[test]
     fn test_tool_switch_keys_from_every_panel() {
         for tool in [Tool::Prune, Tool::Ports] {
-            for focus in [FocusPanel::List, FocusPanel::Details] {
+            for focus in [FocusPanel::Side, FocusPanel::List, FocusPanel::Details] {
                 for (code, expected) in [
                     (
                         KeyCode::Tab,
@@ -762,7 +772,7 @@ mod tests {
     #[test]
     fn test_quit_and_back_keys() {
         for tool in [Tool::Prune, Tool::Ports] {
-            for focus in [FocusPanel::List, FocusPanel::Details] {
+            for focus in [FocusPanel::Side, FocusPanel::List, FocusPanel::Details] {
                 let mut app = test_app(tool);
                 app.focus = focus;
                 press(&mut app, KeyCode::Char('q'));
@@ -841,13 +851,10 @@ mod tests {
         );
 
         press(&mut app, KeyCode::Char('t'));
-        assert_eq!(app.mode, AppMode::SubFilter);
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.mode, AppMode::Normal);
         assert_eq!(
-            app.ports.as_ref().unwrap().protocol_filter,
-            Some(Protocol::Tcp)
+            app.mode,
+            AppMode::Normal,
+            "t is gone: the Filters panel filters"
         );
 
         press(&mut app, KeyCode::Char('/'));
@@ -891,6 +898,27 @@ mod tests {
     }
 
     #[test]
+    fn test_ports_filters_panel_keys() {
+        let mut app = test_app(Tool::Ports);
+        press(&mut app, KeyCode::Char('h'));
+        assert_eq!(app.focus, FocusPanel::Side);
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(
+            app.ports.as_ref().unwrap().protocol_filter,
+            Some(Protocol::Tcp)
+        );
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.ports.as_ref().unwrap().filters_cursor, 3);
+        let before = app.ports.as_ref().unwrap().dev_filter_active;
+        press(&mut app, KeyCode::Char(' '));
+        let ports = app.ports.as_ref().unwrap();
+        assert_eq!(ports.dev_filter_active, !before);
+        assert!(!ports.scan_complete, "toggling the dev filter rescans");
+        press(&mut app, KeyCode::Char('l'));
+        assert_eq!(app.focus, FocusPanel::List);
+    }
+
+    #[test]
     fn test_ports_rescan_keys() {
         let mut app = test_app(Tool::Ports);
         press(&mut app, KeyCode::Char('r'));
@@ -898,6 +926,110 @@ mod tests {
         let before = app.ports.as_ref().unwrap().dev_filter_active;
         press(&mut app, KeyCode::Char('a'));
         assert_eq!(app.ports.as_ref().unwrap().dev_filter_active, !before);
+    }
+
+    #[test]
+    fn test_prune_focus_moves_between_panels() {
+        let mut app = test_app(Tool::Prune);
+        let steps = [
+            (KeyCode::Char('h'), FocusPanel::Side),
+            (KeyCode::Char('h'), FocusPanel::Side),
+            (KeyCode::Char('l'), FocusPanel::List),
+            (KeyCode::Char('l'), FocusPanel::Details),
+            (KeyCode::Char('h'), FocusPanel::List),
+            (KeyCode::Left, FocusPanel::Side),
+            (KeyCode::Right, FocusPanel::List),
+        ];
+        for (code, expected) in steps {
+            press(&mut app, code);
+            assert_eq!(app.focus, expected, "{code:?}");
+        }
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.focus, FocusPanel::List);
+        assert!(!app.exit);
+    }
+
+    #[test]
+    fn test_prune_types_panel_keys_filter_live() {
+        let mut app = test_app(Tool::Prune);
+        // Two types: node_modules (seen first), then dist; same size
+        app.prune.items[1].target_name = "dist".into();
+        app.prune.apply_filter();
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Char('j'));
+        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
+        press(&mut app, KeyCode::Char('k'));
+        assert_eq!(app.prune.type_filter, None);
+        press(&mut app, KeyCode::Char('G'));
+        assert_eq!(app.prune.type_filter.as_deref(), Some("dist"));
+        press(&mut app, KeyCode::Char('g'));
+        assert_eq!(app.prune.type_filter, None);
+    }
+
+    #[test]
+    fn test_space_in_types_selects_the_whole_type() {
+        let mut app = test_app(Tool::Prune);
+        app.prune.items[1].target_name = "dist".into();
+        app.prune.apply_filter();
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Char('j')); // node_modules
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.prune.selected, vec![true, false]);
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.prune.selected, vec![false, false]);
+        press(&mut app, KeyCode::Char('g')); // All
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.prune.selected, vec![true, true]);
+    }
+
+    #[test]
+    fn test_space_in_types_never_selects_hidden_items() {
+        let mut app = test_app(Tool::Prune);
+        app.prune.filter_text = "/a/".into(); // hides /b/node_modules
+        app.prune.apply_filter();
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Char(' ')); // on All
+        assert_eq!(app.prune.selected, vec![true, false]);
+    }
+
+    #[test]
+    fn test_view_keys_work_from_types_panel() {
+        let mut app = test_app(Tool::Prune);
+        app.focus = FocusPanel::Side;
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(app.prune.sort_mode, app::SortMode::SizeAsc);
+        press(&mut app, KeyCode::Char('a'));
+        assert!(app.prune.show_small);
+        press(&mut app, KeyCode::Char('p'));
+        assert!(app.prune.project_grouping);
+        press(&mut app, KeyCode::Char('/'));
+        assert_eq!(app.mode, AppMode::Filter);
+        press(&mut app, KeyCode::Esc);
+        assert_eq!(app.mode, AppMode::Normal);
+        press(&mut app, KeyCode::Char(' '));
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.mode, AppMode::Confirm);
+        assert_eq!(app.focus, FocusPanel::Side);
+    }
+
+    #[test]
+    fn test_view_keys_work_from_filters_panel() {
+        let mut app = test_app(Tool::Ports);
+        // One TCP port (3000) and one UDP port (3001)
+        app.ports.as_mut().unwrap().items[1].protocol = Protocol::Udp;
+        app.ports.as_mut().unwrap().apply_filter();
+        press(&mut app, KeyCode::Char('h'));
+        press(&mut app, KeyCode::Char('s'));
+        assert_eq!(
+            app.ports.as_ref().unwrap().sort_mode,
+            ports::PortsSortMode::PortDesc
+        );
+        press(&mut app, KeyCode::Char('j')); // TCP
+        press(&mut app, KeyCode::Char(' '));
+        assert_eq!(app.ports.as_ref().unwrap().selected, vec![true, false]);
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.mode, AppMode::Confirm);
     }
 
     #[test]
@@ -912,13 +1044,11 @@ mod tests {
         assert_eq!(app.mode, AppMode::Normal);
 
         press(&mut app, KeyCode::Char('t'));
-        assert_eq!(app.mode, AppMode::SubFilter);
-        press(&mut app, KeyCode::Char('j'));
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.prune.type_filter.as_deref(), Some("node_modules"));
-        press(&mut app, KeyCode::Char('t'));
-        press(&mut app, KeyCode::Enter);
-        assert_eq!(app.prune.type_filter, None);
+        assert_eq!(
+            app.mode,
+            AppMode::Normal,
+            "t is gone: the Types panel filters"
+        );
 
         press(&mut app, KeyCode::Char('p'));
         assert!(app.prune.project_grouping);
@@ -960,7 +1090,6 @@ mod tests {
             for mode in [
                 AppMode::Normal,
                 AppMode::Filter,
-                AppMode::SubFilter,
                 AppMode::Confirm,
                 AppMode::Processing,
                 AppMode::Help,

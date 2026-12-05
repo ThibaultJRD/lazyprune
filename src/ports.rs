@@ -69,7 +69,8 @@ pub struct PortsState {
     pub sort_mode: PortsSortMode,
     pub filter_text: String,
     pub protocol_filter: Option<Protocol>,
-    pub protocol_filter_cursor: usize,
+    /// Filters panel cursor: 0 All, 1 TCP, 2 UDP, 3 dev ports
+    pub filters_cursor: usize,
     pub dev_filter_active: bool,
     pub dev_filter_ports: HashSet<u16>,
     pub scan_complete: bool,
@@ -95,7 +96,7 @@ impl PortsState {
             sort_mode: PortsSortMode::PortAsc,
             filter_text: String::new(),
             protocol_filter: None,
-            protocol_filter_cursor: 0,
+            filters_cursor: 0,
             dev_filter_active: false,
             dev_filter_ports: HashSet::new(),
             scan_complete: false,
@@ -273,6 +274,38 @@ impl PortsState {
                 self.selected[idx] = !self.selected[idx];
             }
         }
+    }
+
+    /// Last line of the Filters panel: the dev ports toggle
+    pub const FILTERS_DEV_LINE: usize = 3;
+
+    /// Move the Filters panel cursor (clamped); landing on a protocol line
+    /// applies it at once, the dev line only toggles on demand
+    pub fn move_filters_cursor(&mut self, to: usize) {
+        self.filters_cursor = to.min(Self::FILTERS_DEV_LINE);
+        let protocol = match self.filters_cursor {
+            0 => None,
+            1 => Some(Protocol::Tcp),
+            2 => Some(Protocol::Udp),
+            _ => return,
+        };
+        self.protocol_filter = protocol;
+        self.apply_filter();
+    }
+
+    /// Show only dev ports, or all of them, and scan again
+    pub fn toggle_dev_filter(&mut self) {
+        self.dev_filter_active = !self.dev_filter_active;
+        self.rescan();
+    }
+
+    /// Selected ports the filters keep out of the list
+    pub fn hidden_selected_count(&self) -> usize {
+        self.selected
+            .iter()
+            .enumerate()
+            .filter(|&(i, &selected)| selected && !self.filtered_indices.contains(&i))
+            .count()
     }
 
     /// Count of selected items.
@@ -967,6 +1000,50 @@ mod tests {
         state.apply_filter();
         assert!(state.current_item().is_some());
         assert!(state.open_command().is_none());
+    }
+
+    fn tcp_and_udp_state() -> PortsState {
+        let mut state = PortsState::new();
+        state.items = vec![
+            make_port_info(3000, "node"),
+            make_port_info_udp(5353, "mdns"),
+        ];
+        state.selected = vec![false; 2];
+        state.apply_filter();
+        state
+    }
+
+    #[test]
+    fn test_ports_hidden_selected_count() {
+        let mut state = tcp_and_udp_state();
+        state.selected[1] = true;
+        assert_eq!(state.hidden_selected_count(), 0);
+        state.move_filters_cursor(1); // TCP only: the selected UDP port is hidden
+        assert_eq!(state.hidden_selected_count(), 1);
+    }
+
+    #[test]
+    fn test_filters_cursor_applies_protocols() {
+        let mut state = tcp_and_udp_state();
+        state.move_filters_cursor(1);
+        assert_eq!(state.protocol_filter, Some(Protocol::Tcp));
+        assert_eq!(state.filtered_indices, vec![0]);
+        state.move_filters_cursor(2);
+        assert_eq!(state.protocol_filter, Some(Protocol::Udp));
+        state.move_filters_cursor(0);
+        assert_eq!(state.protocol_filter, None);
+        assert_eq!(state.filtered_indices.len(), 2);
+    }
+
+    #[test]
+    fn test_filters_cursor_on_dev_line_keeps_protocol() {
+        let mut state = tcp_and_udp_state();
+        state.move_filters_cursor(1);
+        state.move_filters_cursor(3);
+        assert_eq!(state.filters_cursor, 3);
+        assert_eq!(state.protocol_filter, Some(Protocol::Tcp));
+        state.move_filters_cursor(99);
+        assert_eq!(state.filters_cursor, 3, "clamped");
     }
 
     #[test]
