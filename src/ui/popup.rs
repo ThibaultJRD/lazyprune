@@ -297,6 +297,7 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("p", "Toggle project grouping"),
             help_line("t", "Filter by type"),
             help_line("r", "Rescan"),
+            help_line("a", "Show/hide small items"),
             help_line("o", "Reveal in file manager"),
             help_line("l/\u{2192}/Enter", "Open details panel"),
             help_line("h/\u{2190}/Esc", "Back to list"),

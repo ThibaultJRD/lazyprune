@@ -141,7 +141,15 @@ pub fn render(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .filter(|row| matches!(row, Row::Item(_)))
         .count();
-    let title = format!(" {} items ", item_count);
+    let hidden = app.prune.hidden_small_count();
+    let title = if hidden > 0 {
+        format!(
+            " {item_count} items · {hidden} under {} hidden (a) ",
+            format_size(app.prune.min_size)
+        )
+    } else {
+        format!(" {item_count} items ")
+    };
     let border_color = if app.focus == crate::app::FocusPanel::List {
         Color::Cyan
     } else {

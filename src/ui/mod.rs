@@ -210,7 +210,8 @@ fn render_header(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
     }
 
     if app.prune.scan_complete {
-        let total_size: u64 = app.prune.items.iter().map(|i| i.size).sum();
+        let shown = || app.prune.items.iter().filter(|i| app.prune.shows_size(i));
+        let total_size: u64 = shown().map(|i| i.size).sum();
         let total_span_text = format!("Total: {}", format_size(total_size));
 
         // Calculate base width (prefix + total)
@@ -225,16 +226,10 @@ fn render_header(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         let mut current_type_width = 0;
 
         for (i, type_name) in app.prune.available_types.iter().enumerate() {
-            let count = app
-                .prune
-                .items
-                .iter()
+            let count = shown()
                 .filter(|item| item.target_name == *type_name)
                 .count();
-            let size: u64 = app
-                .prune
-                .items
-                .iter()
+            let size: u64 = shown()
                 .filter(|item| item.target_name == *type_name)
                 .map(|i| i.size)
                 .sum();
@@ -406,7 +401,14 @@ fn render_footer(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         Line::from(Span::styled(
             format!(
                 " {} total",
-                format_size(app.prune.items.iter().map(|i| i.size).sum::<u64>())
+                format_size(
+                    app.prune
+                        .items
+                        .iter()
+                        .filter(|i| app.prune.shows_size(i))
+                        .map(|i| i.size)
+                        .sum::<u64>()
+                )
             ),
             Style::default().fg(Color::DarkGray),
         ))
@@ -441,6 +443,46 @@ mod tests {
     fn prune_app() -> App {
         let (_tx, rx) = std::sync::mpsc::channel();
         App::new(rx, Config::load(None).unwrap())
+    }
+
+    #[test]
+    fn test_list_title_tells_small_items_are_hidden() {
+        let mut app = prune_app();
+        let mib = 1024 * 1024;
+        app.prune.min_size = 10 * mib;
+        app.prune.items = vec![
+            crate::scanner::ScanResult {
+                path: "/a/node_modules".into(),
+                target_name: "node_modules".into(),
+                size: 20 * mib,
+                shared_size: 0,
+                last_modified: None,
+                file_count: 1,
+                git_root: None,
+            },
+            crate::scanner::ScanResult {
+                path: "/a/dist".into(),
+                target_name: "dist".into(),
+                size: 1024,
+                shared_size: 0,
+                last_modified: None,
+                file_count: 1,
+                git_root: None,
+            },
+        ];
+        app.prune.selected = vec![false; 2];
+        app.prune.available_types = vec!["node_modules".into(), "dist".into()];
+        app.prune.scan_complete = true;
+        app.prune.apply_filter();
+
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("1 items · 1 under 10.0 MB hidden (a)"));
+        assert!(!screen.contains("dist:"));
+
+        app.prune.toggle_show_small();
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("2 items"));
+        assert!(!screen.contains("hidden"));
     }
 
     #[test]

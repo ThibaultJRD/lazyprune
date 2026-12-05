@@ -1,4 +1,7 @@
 root = "~"
+# Items smaller than this are hidden ("0" shows all); `a` toggles them in the
+# TUI, --min-size overrides it. Units: K, M, G (e.g. "500K", "1.5G")
+min_size = "10M"
 # Directories to skip during scan (never walked into).
 # Simple names (e.g. "Library") match any directory with that name; one that is
 # a target itself (e.g. a Unity project's Library) is still shown.

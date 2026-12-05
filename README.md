@@ -45,7 +45,7 @@ lazyprune --dry-run --ports          # Print open ports to stdout
 lazyprune -H / --hidden              # Also scan hidden directories (e.g. ~/.cache)
 lazyprune --include-tracked          # Also show directories holding files tracked by git
 lazyprune -D / --dir vendor          # Scan for arbitrary directory names (ad-hoc)
-lazyprune --min-size 100M            # Hide directories smaller than 100 MB
+lazyprune --min-size 100M            # Hide directories under 100 MB (default: 10M from config, 0 shows all)
 lazyprune --init-config              # Generate config at ~/.config/lazyprune/config.toml
 ```
 
@@ -77,6 +77,7 @@ lazyprune --init-config              # Generate config at ~/.config/lazyprune/co
 | `t` | Filter by target type |
 | `p` | Toggle project grouping |
 | `r` | Rescan |
+| `a` | Show/hide items under `min_size` |
 | `o` | Reveal in file manager |
 | `y` | Copy path (in details) |
 
@@ -96,6 +97,7 @@ Override defaults with `~/.config/lazyprune/config.toml` (`lazyprune --init-conf
 
 ```toml
 root = "~"
+min_size = "10M"   # hide smaller items ("0" shows all; `a` toggles them in the TUI)
 skip = [".Trash", "Library", "Applications"]
 
 [[targets]]
@@ -116,7 +118,7 @@ dev_filter = ["3000-3009", "4000-4009", "5173-5174", "8080-8090"]
 ```
 
 Each setting you write **replaces** its default as a whole; settings you leave out keep their default:
-- `root`, `skip` -- your value replaces the default one (your `skip` list is not added to the default list)
+- `root`, `skip`, `min_size` -- your value replaces the default one (your `skip` list is not added to the default list)
 - `[[targets]]` -- as soon as your file has one, only your targets are scanned. A file with just a `node_modules` target finds only `node_modules`: no other default target, no global cache
 - `[ports]` -- each key replaces its default on its own
 

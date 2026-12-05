@@ -29,6 +29,9 @@ pub struct Config {
     pub root: String,
     #[serde(default)]
     pub skip: Vec<String>,
+    /// Items smaller than this are hidden (e.g. "10M"; "0" shows all)
+    #[serde(default)]
+    pub min_size: String,
     #[serde(default)]
     pub targets: Vec<Target>,
     #[serde(default)]
@@ -129,6 +132,7 @@ impl Config {
 struct UserConfigOverride {
     root: Option<String>,
     skip: Option<Vec<String>>,
+    min_size: Option<String>,
     targets: Option<Vec<Target>>,
     #[serde(default)]
     ports: Option<UserPortsOverride>,
@@ -147,6 +151,9 @@ impl UserConfigOverride {
         }
         if let Some(skip) = self.skip {
             config.skip = skip;
+        }
+        if let Some(min_size) = self.min_size {
+            config.min_size = min_size;
         }
         if let Some(targets) = self.targets {
             config.targets = targets;
@@ -213,6 +220,21 @@ mod tests {
         assert_eq!(names, vec!["node_modules"]);
         // Sections left out keep their defaults
         assert_eq!(config.skip, Config::load(None).unwrap().skip);
+    }
+
+    #[test]
+    fn test_min_size_defaults_to_10m() {
+        assert_eq!(Config::load(None).unwrap().min_size, "10M");
+    }
+
+    #[test]
+    fn test_user_config_overrides_min_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(&config_path, "min_size = \"0\"\n").unwrap();
+        let config = Config::load(Some(&config_path)).unwrap();
+        assert_eq!(config.min_size, "0");
+        assert_eq!(config.root, "~");
     }
 
     #[test]

@@ -206,8 +206,10 @@ pub struct PruneState {
     pub tree_requested_path: Option<std::path::PathBuf>,
     /// Parameters of the running scan, to run it again (None in tests)
     pub scan_params: Option<ScanParams>,
-    /// Results smaller than this (in bytes) are left out
+    /// Items smaller than this (in bytes) are hidden, unless `show_small`
     pub min_size: u64,
+    /// Show the items under `min_size` too (toggled with `a`)
+    pub show_small: bool,
     /// Free space on the disk holding the scan root (None when unknown)
     pub disk_free: Option<u64>,
 }
@@ -260,6 +262,7 @@ impl PruneState {
             tree_requested_path: None,
             scan_params: None,
             min_size: 0,
+            show_small: false,
             disk_free: None,
         }
     }
@@ -320,9 +323,10 @@ impl PruneState {
         loop {
             match rx.try_recv() {
                 Ok(msg) => match msg {
-                    ScanMessage::Found(result) if result.size < self.min_size => {}
                     ScanMessage::Found(result) => {
-                        if !self.available_types.contains(&result.target_name) {
+                        if self.shows_size(&result)
+                            && !self.available_types.contains(&result.target_name)
+                        {
                             self.available_types.push(result.target_name.clone());
                         }
                         let idx = self.items.len();
@@ -666,15 +670,7 @@ impl PruneState {
                         }
                         // Deselect all items (errored items stay in list but unselected)
                         self.selected.fill(false);
-                        // Drop types that no longer have items, and a filter on one of them
-                        let items = &self.items;
-                        self.available_types
-                            .retain(|t| items.iter().any(|i| &i.target_name == t));
-                        if let Some(ref tf) = self.type_filter
-                            && !self.available_types.contains(tf)
-                        {
-                            self.type_filter = None;
-                        }
+                        // apply_filter also drops types left without items, and a filter on one
                         self.tree_cache.clear();
                         self.apply_filter();
                         self.refresh_disk_free();
@@ -694,6 +690,39 @@ impl PruneState {
         false
     }
 
+    /// False for an item hidden for being under `min_size`
+    pub fn shows_size(&self, item: &ScanResult) -> bool {
+        self.show_small || item.size >= self.min_size
+    }
+
+    /// Items hidden for being under `min_size`
+    pub fn hidden_small_count(&self) -> usize {
+        self.items.iter().filter(|i| !self.shows_size(i)).count()
+    }
+
+    /// Show or hide the items under `min_size`
+    pub fn toggle_show_small(&mut self) {
+        self.show_small = !self.show_small;
+        self.apply_filter();
+    }
+
+    /// Types with at least one shown item, in first-seen order; a type filter
+    /// on a type no longer listed is cleared
+    fn refresh_available_types(&mut self) {
+        let mut types: Vec<String> = Vec::new();
+        for item in self.items.iter().filter(|i| self.shows_size(i)) {
+            if !types.contains(&item.target_name) {
+                types.push(item.target_name.clone());
+            }
+        }
+        self.available_types = types;
+        if let Some(ref tf) = self.type_filter
+            && !self.available_types.contains(tf)
+        {
+            self.type_filter = None;
+        }
+    }
+
     /// Count of selected items.
     pub fn selected_count(&self) -> usize {
         self.selected.iter().filter(|&&s| s).count()
@@ -701,6 +730,9 @@ impl PruneState {
 
     /// Check if a single item passes the current text and type filters.
     fn item_passes_filter(&self, item: &ScanResult) -> bool {
+        if !self.shows_size(item) {
+            return false;
+        }
         if !self.filter_text.is_empty() {
             let path_str = item.path.to_string_lossy().to_lowercase();
             if !path_str.contains(&self.filter_text.to_lowercase()) {
@@ -717,6 +749,7 @@ impl PruneState {
 
     /// Rebuild rows: filter, sort, and optionally group.
     pub fn apply_filter(&mut self) {
+        self.refresh_available_types();
         let mut base_indices: Vec<usize> = self
             .items
             .iter()
@@ -1632,8 +1665,8 @@ mod tests {
         assert!(!app.prune.rescan());
     }
 
-    #[test]
-    fn test_min_size_drops_small_results_and_their_type() {
+    /// Prune state with a 500-byte node_modules and a 10-byte dist, min size 100
+    fn app_with_small_item() -> App {
         let (tx, rx) = mpsc::channel();
         let mut app = App::new(rx, Config::load(None).unwrap());
         app.prune.min_size = 100;
@@ -1647,8 +1680,37 @@ mod tests {
             .unwrap();
         tx.send(ScanMessage::Complete).unwrap();
         app.prune.poll_scan_results();
-        assert_eq!(app.prune.items.len(), 1);
+        app
+    }
+
+    #[test]
+    fn test_min_size_hides_small_items_and_their_type() {
+        let app = app_with_small_item();
+        assert_eq!(app.prune.items.len(), 2);
+        assert_eq!(visible(&app).len(), 1);
         assert_eq!(app.prune.available_types, vec!["node_modules".to_string()]);
+        assert_eq!(app.prune.hidden_small_count(), 1);
+    }
+
+    #[test]
+    fn test_toggle_show_small_reveals_hidden_items() {
+        let mut app = app_with_small_item();
+        app.prune.toggle_show_small();
+        assert_eq!(visible(&app).len(), 2);
+        assert_eq!(app.prune.available_types.len(), 2);
+        assert_eq!(app.prune.hidden_small_count(), 0);
+        app.prune.toggle_show_small();
+        assert_eq!(visible(&app).len(), 1);
+    }
+
+    #[test]
+    fn test_hiding_small_items_clears_a_filter_on_their_type() {
+        let mut app = app_with_small_item();
+        app.prune.toggle_show_small();
+        app.prune.type_filter = Some("dist".into());
+        app.prune.apply_filter();
+        app.prune.toggle_show_small();
+        assert_eq!(app.prune.type_filter, None);
     }
 
     #[test]
