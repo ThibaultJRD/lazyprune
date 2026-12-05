@@ -143,6 +143,7 @@ Default global caches (macOS and Linux locations): npm, pnpm store and cache, Ya
 - Walks the filesystem, computes disk usage in parallel with [rayon](https://crates.io/crates/rayon)
 - Sizes are what deleting a directory frees: hard-linked files also present elsewhere (e.g. a pnpm store) are shown as shared, not counted
 - Skips hidden directories unless they match a target
+- Never walks into `skip` directories. One skipped by name is still shown when it is a target itself (a Unity project's `Library` despite the default `Library` entry); one skipped by path (with a `/`) is not
 - Leaves out directories holding files tracked by git (a committed `dist`, a Yarn zero-install cache): deleting them would change the repo. `--include-tracked` shows them
 - Global caches (`paths`) are checked directly, even inside skipped or hidden directories, and never walked into
 - Never follows symlinks

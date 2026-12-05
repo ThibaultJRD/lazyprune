@@ -1,7 +1,9 @@
 root = "~"
-# Directories to skip during scan.
-# Simple names (e.g. "Library") match any directory with that name.
-# Paths with "/" (e.g. ".local/share/Steam") match by relative path from root.
+# Directories to skip during scan (never walked into).
+# Simple names (e.g. "Library") match any directory with that name; one that is
+# a target itself (e.g. a Unity project's Library) is still shown.
+# Paths with "/" (e.g. ".local/share/Steam") match by relative path from root,
+# and hide that path even when it is a target.
 # Hidden entries (dot-prefixed) only matter with --hidden, since hidden dirs
 # are already skipped by default.
 skip = [
