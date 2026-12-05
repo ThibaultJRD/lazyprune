@@ -38,7 +38,8 @@ commit_preprocessors = [
 ]
 # One entry per pull request, linked, with its changes nested below:
 # - a squash commit: its title, then the "* type: subject" lines of its body
-# - several commits of one PR (merged before squash merges): "#N", then each commit
+# - several commits of one PR (merged before squash merges): its bare URL, which
+#   GitHub unfurls to the PR title in a list (a [#N](url) link stays "#N"), then each commit
 body = """
 ## [{{ version }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
 {% for group, commits in commits | group_by(attribute="group") %}
@@ -51,7 +52,7 @@ body = """
 {% set link = "[#" ~ pr ~ "](" ~ remote.link ~ "/pull/" ~ pr ~ ")" -%}
 {% set pr_commits = commits | filter(attribute="remote.pr_number", value=pr) -%}
 {% if pr and pr_commits | length > 1 %}
-- {{ link }}
+- {{ remote.link }}/pull/{{ pr }}
 {%- for c in pr_commits %}
   - {% if c.breaking %}[**breaking**] {% endif %}{{ c.message | upper_first }}
 {%- endfor %}
