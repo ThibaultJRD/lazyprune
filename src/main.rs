@@ -1,5 +1,6 @@
 mod app;
 mod config;
+mod open;
 mod ports;
 mod scanner;
 mod targets;
@@ -286,8 +287,24 @@ fn handle_normal_key(app: &mut App, key: KeyEvent) {
             (Tool::Prune, FocusPanel::List) => handle_prune_list_key(app, key),
             (Tool::Prune, FocusPanel::Details) => handle_prune_details_key(app, key.code),
             (Tool::Ports, FocusPanel::List) => handle_ports_list_key(app, key),
-            (Tool::Ports, FocusPanel::Details) => {}
+            (Tool::Ports, FocusPanel::Details) => {
+                if key.code == KeyCode::Char('o') {
+                    open_ports_current(app);
+                }
+            }
         },
+    }
+}
+
+fn open_prune_current(app: &App) {
+    if let Some(cmd) = app.prune.open_command() {
+        open::spawn_detached(cmd);
+    }
+}
+
+fn open_ports_current(app: &App) {
+    if let Some(cmd) = app.ports.as_ref().and_then(|p| p.open_command()) {
+        open::spawn_detached(cmd);
     }
 }
 
@@ -358,6 +375,7 @@ fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
         KeyCode::Char('r') => {
             app.prune.rescan();
         }
+        KeyCode::Char('o') => open_prune_current(app),
         KeyCode::Char('/') => app.mode = AppMode::Filter,
         KeyCode::Char('t') if !app.prune.available_types.is_empty() => {
             app.prune.type_filter_cursor = 0;
@@ -385,6 +403,7 @@ fn handle_prune_details_key(app: &mut App, code: KeyCode) {
         KeyCode::Char('g') => app.prune.tree_scroll_top(),
         KeyCode::Char('G') => app.prune.tree_scroll_bottom(),
         KeyCode::Char('y') => app.prune.copy_path_to_clipboard(),
+        KeyCode::Char('o') => open_prune_current(app),
         _ => {}
     }
 }
@@ -457,6 +476,7 @@ fn handle_ports_list_key(app: &mut App, key: KeyEvent) {
             ports.rescan();
         }
         KeyCode::Char('r') => ports.rescan(),
+        KeyCode::Char('o') => open_ports_current(app),
         KeyCode::Char('/') => app.mode = AppMode::Filter,
         KeyCode::Char('t') => {
             ports.protocol_filter_cursor = 0;

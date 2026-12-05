@@ -77,6 +77,7 @@ lazyprune --init-config              # Generate config at ~/.config/lazyprune/co
 | `t` | Filter by target type |
 | `p` | Toggle project grouping |
 | `r` | Rescan |
+| `o` | Reveal in file manager |
 | `y` | Copy path (in details) |
 
 ### Ports mode
@@ -87,6 +88,7 @@ lazyprune --init-config              # Generate config at ~/.config/lazyprune/co
 | `t` | Filter by protocol (TCP/UDP) |
 | `a` | Toggle dev port filter |
 | `r` | Refresh port list |
+| `o` | Open in browser |
 
 ## Config
 

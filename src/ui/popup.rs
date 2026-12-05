@@ -250,11 +250,6 @@ pub fn render_sub_filter(frame: &mut Frame, app: &App) {
 
 pub fn render_help(frame: &mut Frame, app: &App) {
     let lines = if app.active_tool == Tool::Ports {
-        let width: u16 = 50;
-        let height: u16 = 18;
-        let area = popup_area(frame.area(), width, height);
-        frame.render_widget(Clear, area);
-
         let lines = vec![
             Line::raw(""),
             help_line("j/k \u{2191}/\u{2193}", "Navigate"),
@@ -268,11 +263,17 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("t", "Filter by protocol"),
             help_line("a", "Toggle dev filter"),
             help_line("r", "Refresh port list"),
+            help_line("o", "Open in browser"),
             help_line("Tab", "Switch to Prune mode"),
             help_line("?", "Toggle help"),
             help_line("q/Ctrl+c", "Quit"),
             Line::raw(""),
         ];
+
+        let width: u16 = 50;
+        let height: u16 = lines.len() as u16 + 2;
+        let area = popup_area(frame.area(), width, height);
+        frame.render_widget(Clear, area);
 
         let block = Block::default()
             .title(" Help — Ports ")
@@ -296,6 +297,7 @@ pub fn render_help(frame: &mut Frame, app: &App) {
             help_line("p", "Toggle project grouping"),
             help_line("t", "Filter by type"),
             help_line("r", "Rescan"),
+            help_line("o", "Reveal in file manager"),
             help_line("l/\u{2192}/Enter", "Open details panel"),
             help_line("h/\u{2190}/Esc", "Back to list"),
             help_line("y", "Copy path (in details)"),

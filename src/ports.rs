@@ -171,6 +171,16 @@ impl PortsState {
         self.items.get(item_idx)
     }
 
+    /// Command opening the port under the cursor in the browser (TCP only)
+    pub fn open_command(&self) -> Option<std::process::Command> {
+        let info = self.current_item()?;
+        if info.protocol != Protocol::Tcp {
+            return None;
+        }
+        let url = format!("http://localhost:{}", info.port);
+        Some(crate::open::open_command(url.as_ref()))
+    }
+
     /// Check if a single item passes the current text and protocol filters.
     pub fn item_passes_filter(&self, info: &PortInfo) -> bool {
         if !self.filter_text.is_empty() {
@@ -937,6 +947,26 @@ mod tests {
             state: String::new(),
             connections: 1,
         }
+    }
+
+    #[test]
+    fn test_open_command_on_tcp_port() {
+        let mut state = PortsState::new();
+        state.items = vec![make_port_info(3000, "node")];
+        state.selected = vec![false];
+        state.apply_filter();
+        let cmd = state.open_command().unwrap();
+        assert_eq!(crate::open::command_args(&cmd), ["http://localhost:3000"]);
+    }
+
+    #[test]
+    fn test_open_command_on_udp_port_is_none() {
+        let mut state = PortsState::new();
+        state.items = vec![make_port_info_udp(5353, "mDNSResponder")];
+        state.selected = vec![false];
+        state.apply_filter();
+        assert!(state.current_item().is_some());
+        assert!(state.open_command().is_none());
     }
 
     #[test]

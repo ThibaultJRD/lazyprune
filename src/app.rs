@@ -267,6 +267,16 @@ impl PruneState {
         true
     }
 
+    /// Command opening the row under the cursor: an item is revealed in the
+    /// file manager, a project header opens the project dir
+    pub fn open_command(&self) -> Option<std::process::Command> {
+        if let Some(item) = self.current_item() {
+            return Some(crate::open::reveal_command(&item.path));
+        }
+        let group = self.current_group_info()?;
+        Some(crate::open::open_command(group.path.as_os_str()))
+    }
+
     /// Read the free space of the disk holding the scan root again
     pub fn refresh_disk_free(&mut self) {
         self.disk_free = self
@@ -1578,6 +1588,43 @@ mod tests {
         app.prune.poll_scan_results();
         assert_eq!(app.prune.items.len(), 1);
         assert_eq!(app.prune.available_types, vec!["node_modules".to_string()]);
+    }
+
+    #[test]
+    fn test_open_command_on_item_reveals_it() {
+        let app = make_test_app(vec![make_result("node_modules", "/a/node_modules", 1)]);
+        let cmd = app.prune.open_command().unwrap();
+        let expected = crate::open::reveal_command(std::path::Path::new("/a/node_modules"));
+        assert_eq!(cmd.get_program(), expected.get_program());
+        assert_eq!(
+            crate::open::command_args(&cmd),
+            crate::open::command_args(&expected)
+        );
+    }
+
+    #[test]
+    fn test_open_command_on_group_opens_project() {
+        let mut item = make_result("node_modules", "/projects/my-app/node_modules", 1);
+        item.git_root = Some(PathBuf::from("/projects/my-app"));
+        let mut app = make_test_app(vec![item]);
+        app.prune.project_grouping = true;
+        app.prune.apply_filter();
+        app.prune.list_state.select(Some(0));
+        assert!(app.prune.current_group_info().is_some());
+
+        let cmd = app.prune.open_command().unwrap();
+        let expected = crate::open::open_command("/projects/my-app".as_ref());
+        assert_eq!(cmd.get_program(), expected.get_program());
+        assert_eq!(
+            crate::open::command_args(&cmd),
+            crate::open::command_args(&expected)
+        );
+    }
+
+    #[test]
+    fn test_open_command_on_empty_list_is_none() {
+        let app = make_test_app(vec![]);
+        assert!(app.prune.open_command().is_none());
     }
 
     #[test]
