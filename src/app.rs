@@ -1,6 +1,6 @@
 use crate::config::{Config, parse_port_filter};
 use crate::ports::PortsState;
-use crate::scanner::{ScanMessage, ScanResult};
+use crate::scanner::{ScanMessage, ScanParams, ScanResult};
 use ratatui::widgets::ListState;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -181,6 +181,12 @@ pub struct PruneState {
     pub tree_view_height: std::cell::Cell<u16>,
     pub tree_debounce_at: Option<std::time::Instant>,
     pub tree_requested_path: Option<std::path::PathBuf>,
+    /// Parameters of the running scan, to run it again (None in tests)
+    pub scan_params: Option<ScanParams>,
+    /// Results smaller than this (in bytes) are left out
+    pub min_size: u64,
+    /// Free space on the disk holding the scan root (None when unknown)
+    pub disk_free: Option<u64>,
 }
 
 pub struct App {
@@ -229,7 +235,54 @@ impl PruneState {
             tree_view_height: std::cell::Cell::new(0),
             tree_debounce_at: None,
             tree_requested_path: None,
+            scan_params: None,
+            min_size: 0,
+            disk_free: None,
         }
+    }
+
+    /// Run the scan again with the same parameters, starting over like at startup.
+    /// View settings (sort, grouping, text filter) and the freed total are kept.
+    /// Returns false when ignored: no parameters, or a scan still running.
+    pub fn rescan(&mut self) -> bool {
+        let Some(params) = self.scan_params.clone() else {
+            return false;
+        };
+        if !self.scan_complete {
+            return false;
+        }
+        self.items.clear();
+        self.selected.clear();
+        self.rows.clear();
+        self.available_types.clear();
+        self.type_filter = None;
+        self.dirs_scanned = 0;
+        self.scan_complete = false;
+        self.tree_cache.clear();
+        self.tree_requested_path = None;
+        self.tree_scroll = 0;
+        self.list_state.select(Some(0));
+        self.scan_rx = Some(crate::scanner::spawn_scan(params));
+        self.refresh_disk_free();
+        true
+    }
+
+    /// Command opening the row under the cursor: an item is revealed in the
+    /// file manager, a project header opens the project dir
+    pub fn open_command(&self) -> Option<std::process::Command> {
+        if let Some(item) = self.current_item() {
+            return Some(crate::open::reveal_command(&item.path));
+        }
+        let group = self.current_group_info()?;
+        Some(crate::open::open_command(group.path.as_os_str()))
+    }
+
+    /// Read the free space of the disk holding the scan root again
+    pub fn refresh_disk_free(&mut self) {
+        self.disk_free = self
+            .scan_params
+            .as_ref()
+            .and_then(|p| crate::scanner::free_space(&p.root));
     }
 
     /// Drain the scan channel non-blocking, adding results and tracking progress.
@@ -244,6 +297,7 @@ impl PruneState {
         loop {
             match rx.try_recv() {
                 Ok(msg) => match msg {
+                    ScanMessage::Found(result) if result.size < self.min_size => {}
                     ScanMessage::Found(result) => {
                         if !self.available_types.contains(&result.target_name) {
                             self.available_types.push(result.target_name.clone());
@@ -600,6 +654,7 @@ impl PruneState {
                         }
                         self.tree_cache.clear();
                         self.apply_filter();
+                        self.refresh_disk_free();
                         return true;
                     }
                 },
@@ -607,6 +662,7 @@ impl PruneState {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.delete_rx = None;
                     self.apply_filter();
+                    self.refresh_disk_free();
                     return true;
                 }
             }
@@ -1445,6 +1501,152 @@ mod tests {
         app.mode = AppMode::Processing;
         app.poll_kill_results();
         assert_eq!(app.mode, AppMode::Errors);
+    }
+
+    /// Poll the scan channel until the scan completes (fails after 5 s).
+    fn wait_for_scan(app: &mut App) {
+        let start = std::time::Instant::now();
+        while !app.prune.scan_complete {
+            assert!(start.elapsed().as_secs() < 5, "scan did not complete");
+            app.prune.poll_scan_results();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    /// A project `p` with a package.json and a node_modules holding one file.
+    fn tree_with_one_target() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("p/node_modules")).unwrap();
+        std::fs::write(dir.path().join("p/package.json"), "{}").unwrap();
+        std::fs::write(dir.path().join("p/node_modules/f"), "x").unwrap();
+        dir
+    }
+
+    fn params_for(root: &std::path::Path) -> crate::scanner::ScanParams {
+        crate::scanner::ScanParams {
+            root: root.canonicalize().unwrap(),
+            targets: vec![crate::targets::Target {
+                name: "node_modules".into(),
+                dirs: vec!["node_modules".into()],
+                indicators: vec!["package.json".into()],
+                paths: vec![],
+            }],
+            skip: vec![],
+            include_hidden: false,
+            include_tracked: false,
+        }
+    }
+
+    fn item_paths(app: &App) -> Vec<PathBuf> {
+        app.prune.items.iter().map(|i| i.path.clone()).collect()
+    }
+
+    #[test]
+    fn test_rescan_replaces_items_and_clears_selection() {
+        let tmp = tree_with_one_target();
+        let mut app = make_test_app(vec![make_result("node_modules", "/gone/node_modules", 1)]);
+        app.prune.selected = vec![true];
+        app.prune.scan_complete = true;
+        app.prune.total_deleted = 42;
+        app.prune.type_filter = Some("node_modules".into());
+        app.prune.scan_params = Some(params_for(tmp.path()));
+
+        assert!(app.prune.rescan());
+        assert!(!app.prune.scan_complete);
+        wait_for_scan(&mut app);
+
+        let root = tmp.path().canonicalize().unwrap();
+        assert_eq!(item_paths(&app), vec![root.join("p/node_modules")]);
+        assert_eq!(app.prune.selected, vec![false]);
+        assert_eq!(app.prune.total_deleted, 42);
+        assert_eq!(app.prune.type_filter, None);
+    }
+
+    #[test]
+    fn test_rescan_ignored_while_scanning() {
+        let tmp = tree_with_one_target();
+        let mut app = make_test_app(vec![]);
+        app.prune.scan_complete = false;
+        app.prune.scan_params = Some(params_for(tmp.path()));
+        assert!(!app.prune.rescan());
+    }
+
+    #[test]
+    fn test_min_size_drops_small_results_and_their_type() {
+        let (tx, rx) = mpsc::channel();
+        let mut app = App::new(rx, Config::load(None).unwrap());
+        app.prune.min_size = 100;
+        tx.send(ScanMessage::Found(make_result(
+            "node_modules",
+            "/a/node_modules",
+            500,
+        )))
+        .unwrap();
+        tx.send(ScanMessage::Found(make_result("dist", "/a/dist", 10)))
+            .unwrap();
+        tx.send(ScanMessage::Complete).unwrap();
+        app.prune.poll_scan_results();
+        assert_eq!(app.prune.items.len(), 1);
+        assert_eq!(app.prune.available_types, vec!["node_modules".to_string()]);
+    }
+
+    #[test]
+    fn test_open_command_on_item_reveals_it() {
+        let app = make_test_app(vec![make_result("node_modules", "/a/node_modules", 1)]);
+        let cmd = app.prune.open_command().unwrap();
+        let expected = crate::open::reveal_command(std::path::Path::new("/a/node_modules"));
+        assert_eq!(cmd.get_program(), expected.get_program());
+        assert_eq!(
+            crate::open::command_args(&cmd),
+            crate::open::command_args(&expected)
+        );
+    }
+
+    #[test]
+    fn test_open_command_on_group_opens_project() {
+        let mut item = make_result("node_modules", "/projects/my-app/node_modules", 1);
+        item.git_root = Some(PathBuf::from("/projects/my-app"));
+        let mut app = make_test_app(vec![item]);
+        app.prune.project_grouping = true;
+        app.prune.apply_filter();
+        app.prune.list_state.select(Some(0));
+        assert!(app.prune.current_group_info().is_some());
+
+        let cmd = app.prune.open_command().unwrap();
+        let expected = crate::open::open_command("/projects/my-app".as_ref());
+        assert_eq!(cmd.get_program(), expected.get_program());
+        assert_eq!(
+            crate::open::command_args(&cmd),
+            crate::open::command_args(&expected)
+        );
+    }
+
+    #[test]
+    fn test_open_command_on_empty_list_is_none() {
+        let app = make_test_app(vec![]);
+        assert!(app.prune.open_command().is_none());
+    }
+
+    #[test]
+    fn test_rescan_ignored_without_params() {
+        let mut app = make_test_app(vec![]);
+        app.prune.scan_complete = true;
+        assert!(!app.prune.rescan());
+    }
+
+    #[test]
+    fn test_rescan_with_grouping_selects_a_row() {
+        let tmp = tree_with_one_target();
+        let mut app = make_test_app(vec![]);
+        app.prune.scan_complete = true;
+        app.prune.project_grouping = true;
+        app.prune.scan_params = Some(params_for(tmp.path()));
+
+        assert!(app.prune.rescan());
+        wait_for_scan(&mut app);
+
+        assert!(app.prune.list_state.selected().is_some());
+        assert!(app.prune.current_group_info().is_some() || app.prune.current_item().is_some());
     }
 
     fn make_test_app(items: Vec<ScanResult>) -> App {

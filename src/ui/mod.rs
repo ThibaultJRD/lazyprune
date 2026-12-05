@@ -95,7 +95,35 @@ fn render_tab_bar(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
         Span::styled("Tab/1/2: switch", Style::default().fg(Color::DarkGray)),
     ];
 
-    frame.render_widget(ratatui::widgets::Paragraph::new(Line::from(spans)), area);
+    // The status only shows when it fits next to the tabs, which matter more
+    let tabs_width: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let status =
+        tab_bar_status(app).filter(|s| tabs_width + s.chars().count() < area.width as usize);
+    let Some(status) = status else {
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        return;
+    };
+    let status_width = status.chars().count() as u16 + 1;
+    let [left, right] =
+        Layout::horizontal([Constraint::Fill(1), Constraint::Length(status_width)]).areas(area);
+    frame.render_widget(Paragraph::new(Line::from(spans)), left);
+    frame.render_widget(
+        Paragraph::new(Span::styled(status, Style::default().fg(Color::DarkGray)))
+            .alignment(ratatui::layout::Alignment::Right),
+        right,
+    );
+}
+
+/// Space freed this session and free disk space, when known
+fn tab_bar_status(app: &App) -> Option<String> {
+    let mut parts = Vec::new();
+    if app.prune.total_deleted > 0 {
+        parts.push(format!("Freed {}", format_size(app.prune.total_deleted)));
+    }
+    if let Some(free) = app.prune.disk_free {
+        parts.push(format!("{} free", format_size(free)));
+    }
+    (!parts.is_empty()).then(|| parts.join(" · "))
 }
 
 fn render_header(frame: &mut Frame, app: &App, area: ratatui::layout::Rect) {
@@ -394,6 +422,65 @@ mod tests {
     use crate::config::Config;
     use crate::ports::PortsState;
     use ratatui::{Terminal, backend::TestBackend};
+
+    const GIB: u64 = 1 << 30;
+
+    /// Screen text of the prune view at the given width
+    fn render_prune(app: &mut App, width: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, 20)).unwrap();
+        terminal.draw(|f| super::render(f, app)).unwrap();
+        terminal
+            .backend()
+            .buffer()
+            .content()
+            .iter()
+            .map(|c| c.symbol())
+            .collect()
+    }
+
+    fn prune_app() -> App {
+        let (_tx, rx) = std::sync::mpsc::channel();
+        App::new(rx, Config::load(None).unwrap())
+    }
+
+    #[test]
+    fn test_tab_bar_shows_freed_and_free_space() {
+        let mut app = prune_app();
+        app.prune.total_deleted = GIB;
+        app.prune.disk_free = Some(2 * GIB);
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("Freed 1.0 GB · 2.0 GB free"));
+    }
+
+    #[test]
+    fn test_tab_bar_hides_freed_until_something_is_deleted() {
+        let mut app = prune_app();
+        app.prune.disk_free = Some(2 * GIB);
+        let screen = render_prune(&mut app, 120);
+        assert!(screen.contains("2.0 GB free"));
+        assert!(!screen.contains("Freed"));
+    }
+
+    #[test]
+    fn test_tab_bar_keeps_tabs_over_status_when_narrow() {
+        let mut app = prune_app();
+        app.prune.total_deleted = GIB;
+        app.prune.disk_free = Some(2 * GIB);
+        let screen = render_prune(&mut app, 60);
+        assert!(screen.contains("Tab/1/2: switch"));
+        assert!(!screen.contains("free"));
+    }
+
+    #[test]
+    fn test_tab_bar_without_disk_info_renders_on_narrow_terminal() {
+        let mut app = prune_app();
+        let screen = render_prune(&mut app, 30);
+        assert!(!screen.contains("free"));
+        // A status wider than the space left must not break rendering
+        app.prune.total_deleted = GIB;
+        app.prune.disk_free = Some(2 * GIB);
+        render_prune(&mut app, 30);
+    }
 
     #[test]
     fn test_ports_header_shows_scan_error() {

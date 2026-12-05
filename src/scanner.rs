@@ -165,6 +165,38 @@ struct ScanContext {
     fixed: Vec<(PathBuf, String)>,
 }
 
+/// Space left for an unprivileged user on the filesystem holding `path`
+pub fn free_space(path: &Path) -> Option<u64> {
+    let stats = nix::sys::statvfs::statvfs(path).ok()?;
+    Some(stats.blocks_available() as u64 * stats.fragment_size() as u64)
+}
+
+/// Everything a scan needs, kept so that the same scan can be run again
+#[derive(Debug, Clone)]
+pub struct ScanParams {
+    pub root: PathBuf,
+    pub targets: Vec<Target>,
+    pub skip: Vec<String>,
+    pub include_hidden: bool,
+    pub include_tracked: bool,
+}
+
+/// Run a scan in a background thread, returning the channel its results arrive on
+pub fn spawn_scan(params: ScanParams) -> mpsc::Receiver<ScanMessage> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        scan(
+            params.root,
+            params.targets,
+            params.skip,
+            params.include_hidden,
+            params.include_tracked,
+            tx,
+        );
+    });
+    rx
+}
+
 /// Run the scan synchronously. Sends results via channel as they're found.
 /// Called from a spawned thread.
 pub fn scan(
@@ -305,6 +337,13 @@ mod tests {
     use std::fs;
     use std::sync::mpsc;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_free_space() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(free_space(dir.path()).is_some_and(|b| b > 0));
+        assert_eq!(free_space(Path::new("/nonexistent/lazyprune")), None);
+    }
 
     fn collect_scan_results(rx: mpsc::Receiver<ScanMessage>) -> Vec<ScanResult> {
         let mut results = Vec::new();
