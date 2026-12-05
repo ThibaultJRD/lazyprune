@@ -75,6 +75,7 @@ lazyprune --init-config              # Generate config at ~/.config/lazyprune/co
 | `d` | Delete selected directories |
 | `t` | Filter by target type |
 | `p` | Toggle project grouping |
+| `r` | Rescan |
 | `y` | Copy path (in details) |
 
 ### Ports mode

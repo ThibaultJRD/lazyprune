@@ -14,7 +14,6 @@ use scanner::ScanMessage;
 use std::io;
 use std::path::PathBuf;
 use std::sync::mpsc;
-use std::thread;
 use std::time::Duration;
 use targets::Target;
 
@@ -147,13 +146,14 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
 
-    let (tx, rx) = mpsc::channel();
-
-    let hidden = cli.hidden;
-    let include_tracked = cli.include_tracked;
-    thread::spawn(move || {
-        scanner::scan(root, targets, skip, hidden, include_tracked, tx);
-    });
+    let scan_params = scanner::ScanParams {
+        root,
+        targets,
+        skip,
+        include_hidden: cli.hidden,
+        include_tracked: cli.include_tracked,
+    };
+    let rx = scanner::spawn_scan(scan_params.clone());
 
     // Handle --dry-run: accumulate results with stats, then print
     if cli.dry_run {
@@ -179,6 +179,7 @@ fn main() -> io::Result<()> {
 
     let mut terminal = ratatui::init();
     let mut app = App::new(rx, config);
+    app.prune.scan_params = Some(scan_params);
     if cli.ports {
         app.active_tool = Tool::Ports;
         app.ensure_ports_initialized();
@@ -346,6 +347,9 @@ fn handle_prune_list_key(app: &mut App, key: KeyEvent) {
         }
         KeyCode::Char('s') => app.prune.cycle_sort(),
         KeyCode::Char('p') => app.prune.toggle_project_grouping(),
+        KeyCode::Char('r') => {
+            app.prune.rescan();
+        }
         KeyCode::Char('/') => app.mode = AppMode::Filter,
         KeyCode::Char('t') if !app.prune.available_types.is_empty() => {
             app.prune.type_filter_cursor = 0;

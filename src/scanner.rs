@@ -165,6 +165,32 @@ struct ScanContext {
     fixed: Vec<(PathBuf, String)>,
 }
 
+/// Everything a scan needs, kept so that the same scan can be run again
+#[derive(Debug, Clone)]
+pub struct ScanParams {
+    pub root: PathBuf,
+    pub targets: Vec<Target>,
+    pub skip: Vec<String>,
+    pub include_hidden: bool,
+    pub include_tracked: bool,
+}
+
+/// Run a scan in a background thread, returning the channel its results arrive on
+pub fn spawn_scan(params: ScanParams) -> mpsc::Receiver<ScanMessage> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        scan(
+            params.root,
+            params.targets,
+            params.skip,
+            params.include_hidden,
+            params.include_tracked,
+            tx,
+        );
+    });
+    rx
+}
+
 /// Run the scan synchronously. Sends results via channel as they're found.
 /// Called from a spawned thread.
 pub fn scan(
