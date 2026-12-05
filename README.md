@@ -124,7 +124,7 @@ New default targets from later versions don't reach a config file that lists its
 
 **Targets** have:
 - `dirs` -- directory names to look for (nested paths like `.yarn/cache` work too)
-- `indicator` (optional) -- a file, or a list of files, one of which must exist in the project dir to confirm it's a real target
+- `indicator` (optional) -- a file, or a list of files, one of which must exist in the project dir to confirm it's a real target. A `*` matches any part of a name in the project dir (`"*.csproj"`)
 - `paths` (optional) -- fixed locations such as global caches, checked directly instead of searched for (`~` is your home). Shown only when under the scan root; missing ones are ignored
 
 A target needs `dirs`, `paths`, or both.

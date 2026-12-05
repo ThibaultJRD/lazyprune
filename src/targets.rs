@@ -58,14 +58,90 @@ impl Target {
             }
             path.ancestors()
                 .nth(dir.components().count())
-                .is_some_and(|project| self.indicators.iter().any(|i| project.join(i).exists()))
+                .is_some_and(|project| self.indicators.iter().any(|i| has_indicator(project, i)))
         })
     }
+}
+
+/// True if `indicator` exists in `project`. With a `*`, it is matched against
+/// the names of the entries directly in `project` (e.g. `*.csproj`).
+fn has_indicator(project: &Path, indicator: &str) -> bool {
+    if !indicator.contains('*') {
+        return project.join(indicator).exists();
+    }
+    let Ok(entries) = std::fs::read_dir(project) else {
+        return false;
+    };
+    entries.filter_map(|e| e.ok()).any(|e| {
+        e.file_name()
+            .to_str()
+            .is_some_and(|name| wildcard_match(indicator, name))
+    })
+}
+
+/// Whole-name match where `*` stands for any run of characters, possibly empty
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let (first, last) = (parts[0], parts[parts.len() - 1]);
+    if parts.len() == 1 {
+        return pattern == name;
+    }
+    if name.len() < first.len() + last.len() || !name.starts_with(first) || !name.ends_with(last) {
+        return false;
+    }
+    // Middle parts must appear in order between the prefix and the suffix
+    let mut rest = &name[first.len()..name.len() - last.len()];
+    for part in &parts[1..parts.len() - 1] {
+        match rest.find(part) {
+            Some(i) => rest = &rest[i + part.len()..],
+            None => return false,
+        }
+    }
+    true
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dotnet_target() -> Target {
+        Target {
+            name: ".NET build".to_string(),
+            dirs: vec!["bin".to_string()],
+            indicators: vec!["*.csproj".to_string()],
+            paths: vec![],
+        }
+    }
+
+    #[test]
+    fn test_wildcard_match() {
+        assert!(wildcard_match("*.csproj", "App.csproj"));
+        assert!(!wildcard_match("*.csproj", "App.csproj.bak"));
+        assert!(!wildcard_match("*.csproj", "csproj"));
+        assert!(wildcard_match("*.tf", "main.tf"));
+        assert!(wildcard_match("*", "anything"));
+        assert!(wildcard_match("a*b*c", "aXXbYc"));
+        assert!(wildcard_match("a*b", "ab"));
+        assert!(wildcard_match("exact", "exact"));
+        assert!(!wildcard_match("ab", "abc"));
+    }
+
+    #[test]
+    fn test_matches_wildcard_indicator() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("app/bin")).unwrap();
+        std::fs::write(dir.path().join("app/App.csproj"), "").unwrap();
+        std::fs::create_dir_all(dir.path().join("other/bin")).unwrap();
+        let target = dotnet_target();
+        assert!(target.matches(&dir.path().join("app/bin")));
+        assert!(!target.matches(&dir.path().join("other/bin")));
+    }
+
+    #[test]
+    fn test_wildcard_indicator_in_unreadable_dir_does_not_match() {
+        let target = dotnet_target();
+        assert!(!target.matches(Path::new("/nonexistent/lazyprune/app/bin")));
+    }
 
     #[test]
     fn test_matches_dir_name() {

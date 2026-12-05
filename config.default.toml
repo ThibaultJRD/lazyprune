@@ -23,7 +23,8 @@ skip = [
 
 # Targets:
 # - dirs: directory names searched for while walking (nested like ".yarn/cache" work)
-# - indicator: file(s), one of which must exist in the project dir for a `dirs` match
+# - indicator: file(s), one of which must exist in the project dir for a `dirs` match;
+#   `*` matches any part of a name in the project dir (e.g. "*.csproj")
 # - paths: fixed locations (e.g. global caches) checked directly, never walked;
 #   shown only when under the scan root, missing ones are ignored
 
