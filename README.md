@@ -25,6 +25,13 @@ With Cargo:
 cargo install lazyprune
 ```
 
+On Linux, download a static binary (x86_64 or arm64, any distribution) from the [latest release](https://github.com/ThibaultJRD/lazyprune/releases/latest), then put it in your `PATH`:
+
+```bash
+tar -xzf lazyprune-v*-x86_64-unknown-linux-musl.tar.gz   # or aarch64-unknown-linux-musl
+sudo mv lazyprune /usr/local/bin/
+```
+
 Or build from source:
 
 ```bash

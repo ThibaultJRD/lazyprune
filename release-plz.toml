@@ -11,7 +11,7 @@ pr_body = """
 {% for release in releases -%}
 ## {{ release.package }} {{ release.previous_version }} → {{ release.next_version }}
 
-Merging this PR releases it: crates.io, GitHub release with the macOS binary, Homebrew tap.
+Merging this PR releases it: crates.io, GitHub release with the macOS and Linux binaries, Homebrew tap.
 
 [Full diff since v{{ release.previous_version }}](https://github.com/ThibaultJRD/lazyprune/compare/v{{ release.previous_version }}...main)
 {% if release.changelog %}

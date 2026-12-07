@@ -91,6 +91,40 @@ jobs:
           name: macos
           path: lazyprune-*.tar.gz
 
+  # Static (musl) binaries: they run on any distribution, whatever its glibc.
+  # Each architecture builds natively on its own runner
+  build-linux:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    strategy:
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.release.outputs.tag }}
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: cargo build --release --target "$TARGET"
+      - name: Package
+        run: tar -czf "lazyprune-${TAG}-${TARGET}.tar.gz" -C "target/${TARGET}/release" lazyprune
+      - name: Attach to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "lazyprune-${TAG}-${TARGET}.tar.gz"
+
   homebrew:
     needs: [release, build-macos]
     runs-on: ubuntu-latest
