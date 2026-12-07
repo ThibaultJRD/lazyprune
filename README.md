@@ -163,7 +163,7 @@ All of them are re-downloaded or rebuilt on demand (install, build, or the tool'
 - Leaves out directories holding files tracked by git (a committed `dist`, a Yarn zero-install cache): deleting them would change the repo. `--include-tracked` shows them
 - Global caches (`paths`) are checked directly, even inside skipped or hidden directories, and never walked into
 - Never follows symlinks
-- Deletion requires explicit confirmation
+- Deletion requires explicit confirmation; the confirmation first checks for dev servers (processes listening on a port) running in the projects being deleted and warns about them, since deleting their dependencies breaks them
 
 **Ports mode:**
 - Lists listening ports (TCP `LISTEN`, bound UDP) via `lsof`, one row per port/protocol/process

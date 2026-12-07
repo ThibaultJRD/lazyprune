@@ -222,6 +222,9 @@ fn run(terminal: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
             (Tool::Prune, true) => app.poll_delete_results(),
             (Tool::Ports, true) => app.poll_kill_results(),
             (Tool::Prune, false) => {
+                if app.mode == AppMode::Confirm {
+                    app.prune.poll_server_check();
+                }
                 app.prune.poll_scan_results();
                 app.prune.poll_tree_results();
                 app.prune.maybe_start_tree_scan();
@@ -345,11 +348,17 @@ fn switch_tool(app: &mut App, tool: Tool) {
 
 fn handle_confirm_key(app: &mut App, code: KeyCode) {
     match code {
+        // Not before the check for running dev servers is over: its warning
+        // must not be skipped by a quick Enter
         KeyCode::Enter => match app.active_tool {
-            Tool::Prune => app.start_deleting(),
+            Tool::Prune if app.prune.server_check_done() => app.start_deleting(),
+            Tool::Prune => {}
             Tool::Ports => app.start_killing(),
         },
-        KeyCode::Esc => app.mode = AppMode::Normal,
+        KeyCode::Esc => {
+            app.mode = AppMode::Normal;
+            app.prune.server_check = None;
+        }
         _ => {}
     }
 }
@@ -383,7 +392,10 @@ fn handle_prune_view_key(app: &mut App, key: KeyEvent) -> bool {
         }
         KeyCode::Char('a') => app.prune.toggle_show_small(),
         KeyCode::Char('/') => app.mode = AppMode::Filter,
-        KeyCode::Char('d') if app.prune.selected_count() > 0 => app.mode = AppMode::Confirm,
+        KeyCode::Char('d') if app.prune.selected_count() > 0 => {
+            app.mode = AppMode::Confirm;
+            app.prune.start_server_check();
+        }
         _ => return false,
     }
     true
@@ -1031,6 +1043,35 @@ mod tests {
         assert_eq!(app.ports.as_ref().unwrap().selected, vec![true, false]);
         press(&mut app, KeyCode::Char('d'));
         assert_eq!(app.mode, AppMode::Confirm);
+    }
+
+    #[test]
+    fn test_enter_waits_for_server_check() {
+        let mut app = test_app(Tool::Prune);
+        press(&mut app, KeyCode::Char(' '));
+        app.mode = AppMode::Confirm;
+        let (_tx, rx) = mpsc::channel();
+        app.prune.server_check = Some(app::ServerCheck::Running { rx, found: vec![] });
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, AppMode::Confirm, "still checking");
+        app.prune.server_check = Some(app::ServerCheck::Done(vec![]));
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.mode, AppMode::Processing);
+    }
+
+    #[test]
+    fn test_d_starts_a_fresh_server_check() {
+        let mut app = test_app(Tool::Prune);
+        press(&mut app, KeyCode::Char(' '));
+        app.prune.server_check = Some(app::ServerCheck::Done(vec![]));
+        press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.mode, AppMode::Confirm);
+        assert!(matches!(
+            app.prune.server_check,
+            Some(app::ServerCheck::Running { .. })
+        ));
+        press(&mut app, KeyCode::Esc);
+        assert!(app.prune.server_check.is_none(), "Esc drops the check");
     }
 
     #[test]
