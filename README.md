@@ -3,13 +3,19 @@
 [![Crates.io](https://img.shields.io/crates/v/lazyprune)](https://crates.io/crates/lazyprune)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-A TUI tool with two modes:
-- **Prune** -- find and delete heavy cache/dependency directories (`node_modules`, `Pods`, `.gradle`, `target/`, etc.)
-- **Ports** -- list and kill processes by port (dev servers, stale listeners, etc.)
+A lazygit-style TUI to win back the disk space your dev tools eat, and to see what's listening on your ports.
 
-Switch between modes with `Tab`, `1`, or `2`. Vim-style keybindings throughout.
+- **Prune** finds the heavy directories that come back by themselves (`node_modules`, `target`, `Pods`, `.venv`, Gradle and Flutter builds, package manager caches...) across JavaScript, Python, Rust, JVM, Swift, .NET, Go, PHP and more, and deletes them safely
+- **Ports** lists listening processes with the project each one runs in, and kills them
 
-![lazyprune demo](assets/demo.png)
+![lazyprune demo](assets/demo.gif)
+
+- A side column shows the scan status and every target type with its count and size: move in it to filter the list, `Space` selects a whole type
+- Small fry stays out of the way: items under 10 MB are hidden until you press `a`
+- Safe by default: never offers what git tracks, asks before deleting, and warns when a dev server is running in a project you're about to clean
+- Each port shows its project, directory, uptime and memory
+
+Switch between Prune and Ports with `Tab`, `1` or `2`. Vim-style keybindings throughout. Runs on macOS and Linux.
 
 ## Install
 
@@ -55,6 +61,12 @@ lazyprune -D / --dir vendor          # Scan for arbitrary directory names (ad-ho
 lazyprune --min-size 100M            # Hide directories under 100 MB (default: 10M from config, 0 shows all)
 lazyprune --init-config              # Generate config at ~/.config/lazyprune/config.toml
 ```
+
+## Interface
+
+Each tool has a side column on the left (**Status**, then **Types** in Prune or **Filters** in Ports), the list in the middle and the **Details** of the current row on the right. `h`/`l` move the focus from panel to panel; the footer shows the keys of the focused one, and `?` lists them all.
+
+On a narrow terminal, panels that don't fit are hidden and the focused panel takes the list's place: below 100 columns, Details shows instead of the list when focused; below 70, only the focused panel shows.
 
 ## Keybindings
 
@@ -173,7 +185,7 @@ All of them are re-downloaded or rebuilt on demand (install, build, or the tool'
 - Deletion requires explicit confirmation; the confirmation first checks for dev servers (processes listening on a port) running in the projects being deleted and warns about them, since deleting their dependencies breaks them
 
 **Ports mode:**
-- Lists listening ports (TCP `LISTEN`, bound UDP) via `lsof`, one row per port/protocol/process
+- Lists listening ports (TCP `LISTEN`, bound UDP) via `lsof`, one row per port/protocol/process. `lsof` ships with macOS; on Linux, install it from your distribution if it's missing (`apt install lsof`, `dnf install lsof`...)
 - Shows each process's project: the git repo of its working directory (`repo`, or `repo/dir` from a subfolder), else the folder's name; details add the directory, uptime and memory (`ps`). `/` filters by project too
 - Dev filter hides system ports, showing only your dev servers
 - Kill sends SIGTERM once per process, then SIGKILL after 3s if it survives; a PID that no longer runs the scanned process is never signalled

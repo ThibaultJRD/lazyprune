@@ -2,7 +2,7 @@
 name = "lazyprune"
 version = "0.8.1"
 edition = "2024"
-description = "A TUI tool to find and delete heavy cache/dependency directories"
+description = "A lazygit-style TUI to find and delete heavy cache/dependency directories, and to list and kill processes by port"
 license = "MIT"
 repository = "https://github.com/ThibaultJRD/lazyprune"
 readme = "README.md"
